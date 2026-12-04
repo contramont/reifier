@@ -75,10 +75,15 @@ Steps 8 and 9 lower it: they turn it into layers of a real model that compute th
 | 10 | `checkpoint.py` | the files of a checkpoint, as Hugging Face `transformers` reads them |
 | 11 | `gemma.py` | the lowered transformer as Gemma's tensors; `save` writes them as a checkpoint |
 | 12 | `beside.py` | a circuit and Gemma 3 270M's own weights in one wider, deeper model |
+| 13 | `across.py` | a circuit on a whole text: a part at each position, and heads that add up |
 
 `examples/adder.py` adds decimal numbers: after "123+246=" come "3", "6", "9".
 `examples/keccak.py` chooses each token by a hash of the last three. `examples/alongside.py` puts
 a larger hash and Gemma 3 270M in one model, which answers as Gemma where the hash gives no output.
+`examples/matrix.py` multiplies a matrix of 256 rows and columns of -1, 0 and 1, which a hash makes
+from one seed token, by a vector of 256 numbers, where each of the next 16 tokens adds 1 to the
+number that it names, also beside Gemma: each position makes the column of its own token,
+attention heads add the columns up, and the model answers once, after the last of the 18 tokens.
 
 `uv run --with torch --with transformers --with huggingface_hub python -m pytest` also runs the
 tests on a real Gemma. They need a GPU.

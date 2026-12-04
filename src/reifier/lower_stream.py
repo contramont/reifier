@@ -168,12 +168,13 @@ def lower_embedding(model: Transformer, first_sizes: np.ndarray) -> np.ndarray:
 class Attention:
     """The attention heads, between a pre-norm and a post-norm. All heads share one key and
     one value projection, as the heads of a layer of Gemma do. A query and a key use the
-    first ROPE_PAIRS pairs of dimensions, which RoPE must rotate by ROPE_FREQUENCIES."""
+    first ROPE_PAIRS pairs of dimensions, which RoPE must rotate by ROPE_FREQUENCIES, and
+    if they have one pair more (see across.py), the last pair of a head."""
 
     w_query: np.ndarray  # [head, dimension, feature]: the first of each pair, then the second
     w_key: np.ndarray  # [dimension, feature]
     w_value: np.ndarray  # [bit, feature]: what a head copies from a token, here its code
-    w_out: np.ndarray  # [head, feature, bit]
+    w_out: np.ndarray  # [head, feature, bit]: across.py adds rows after those of the features
     pre_norm: np.ndarray  # [feature]: the weights of the RMSNorm before the heads
     post_norm: np.ndarray  # [feature]: the weights of the RMSNorm after them
 

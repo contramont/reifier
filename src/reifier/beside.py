@@ -180,7 +180,9 @@ def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict):
     and the first layers of `weights`, the tensors of the model of `config`. `norm_scale`
     corrects every norm weight for the number of features (see lower.Lowered), and
     `shared_stream_scale` corrects each pre-norm for what Gemma's features hold. A post-norm
-    needs only the first: it divides by the RMS of what its own sublayer outputs."""
+    needs only the first: it divides by the RMS of what its own sublayer outputs. An attention
+    of a later layer (see across.py) reads the stream that the block of its layer would read,
+    and adds to the squares of what that block then reads."""
     width = len(lowered.layout[0])
     features = config["hidden_size"]
     norm_scale = math.sqrt(width / features)
@@ -193,6 +195,11 @@ def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict):
     for layer, block in enumerate(lowered.blocks):
         row = lowered.layout[layer]  # what the stream holds before the block
         square = lower_stream.stream_square(row, lowered.sizes[layer], lowered.mean_square)
+        if layer + 1 in lowered.later:
+            later, added = lowered.later[layer + 1]
+            later = replace(later, pre_norm=later.pre_norm * shared_stream_scale(square, features))
+            gemma.write_attention(weights, layer, later, config, norm_scale)
+            square += added
         pre_norm = block.pre_norm * shared_stream_scale(square, features)
         gemma.write_block(weights, layer, replace(block, pre_norm=pre_norm), norm_scale)
 
@@ -356,13 +363,13 @@ def last_block(carried: Carried, features: int, hidden_units: int) -> NormedBloc
 
 
 def wide_gemma(lowered: Lowered, gemma_weights: dict, config: dict) -> WideGemma:
-    """The wider, deeper Gemma that runs `lowered`, a model of `lower_beside`, beside a Gemma.
-    `gemma_weights` and `config` are that Gemma's tensors and its config, as `widen` takes
-    them."""
+    """The wider, deeper Gemma that runs `lowered`, a model of `lower_beside` or of
+    across.lower_across, beside a Gemma. `gemma_weights` and `config` are that Gemma's
+    tensors and its config, as `widen` takes them."""
     model = lowered.model
     name = model.circuit.name
     carries = lowered.layout == carried_layout(model) and lowered.sizes[-1].max() == CARRY_SIZE
-    assert carries, f"{name} must be lowered by lower_beside"
+    assert carries, f"{name} must be lowered by lower_beside or across.lower_across"
     assert len(model.codes) == config["vocab_size"], f"{name} needs a code for each token of Gemma"
     heads = config["num_attention_heads"]
     assert len(model.heads) <= heads, f"{name} reads more tokens than a layer of Gemma has heads"

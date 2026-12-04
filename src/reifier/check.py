@@ -35,7 +35,7 @@ def check_circuit(circuit: Circuit, reference) -> int:
 def signal_values(model: Transformer, tokens) -> dict[str, np.ndarray]:
     """The value of every signal of the circuit of `model`, and of ONE, at each position where
     the circuit has all the tokens that it reads: position window - 1 and later."""
-    window = len(model.heads)
+    window = len(model.circuit.inputs) // len(model.circuit.outputs)
     assert len(tokens) >= window, f"the circuit reads {window} tokens, and it got {len(tokens)}"
     without_code = sorted({token for token in tokens if token not in model.codes})
     assert not without_code, f"the tokens {without_code} have no code"
@@ -57,8 +57,8 @@ def check_transformer(model: Transformer, tokens, tolerance: float = 0.0):
     after each block, every feature must hold what the layout says, to within `tolerance`. And
     the largest logit must be that of the token whose code the circuit computes, if a token
     has that code."""
-    first_checked = len(model.heads) - 1
     values = signal_values(model, tokens)
+    first_checked = len(tokens) - len(values[ONE])
     for depth, (row, stream) in enumerate(zip(model.layout, model.run(tokens))):
         error = np.abs(stream[first_checked:] - expected_stream(row, values))
         case, feature = np.unravel_index(error.argmax(), error.shape)

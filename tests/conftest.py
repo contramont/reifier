@@ -1,5 +1,5 @@
-"""What test_gemma.py and test_beside.py share: a small Gemma to run in numpy, a checksum of
-tensors, and the fixture `torch` for the tests of a real Gemma."""
+"""What test_gemma.py, test_beside.py, test_across.py and test_matrix.py share: a small Gemma to
+run in numpy, a checksum of tensors, and the fixture `torch` for the tests of a real Gemma."""
 
 import zlib
 
@@ -64,7 +64,7 @@ def checksum(weights: gemma.Tensors) -> int:
     for name in sorted(weights):
         tensor = np.atleast_2d(weights[name])
         rows = np.flatnonzero(tensor.any(axis=1))
-        columns = np.flatnonzero(tensor.any(axis=0))
+        columns = np.flatnonzero(tensor[rows].any(axis=0))  # a row of zeros has no such column
         where = (weights.prefix + name).encode() + rows.tobytes() + columns.tobytes()
         total = zlib.crc32(where, total)
         total = zlib.crc32(tensor[np.ix_(rows, columns)].tobytes(), total)

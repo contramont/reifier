@@ -8,7 +8,7 @@ has more ONE features than the ideal one.
 """
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -67,6 +67,9 @@ class Lowered:
     attention: Attention
     blocks: list[NormedBlock]
     final_norm: np.ndarray  # [feature]: the weights of the RMSNorm before the logits
+    # The attentions of later layers (see across.py), by the number of the block that each comes
+    # before: the attention, and what it adds to the mean of the squares of the stream.
+    later: dict[int, tuple[Attention, float]] = field(default_factory=dict)
 
 
 def lower(
@@ -87,6 +90,8 @@ def lower(
     feature that lowered_layout(model) gives it, at one size for as long as it is there. And
     a signal that need not be a bit may neither overwrite ONE nor be overwritten by ONE (see
     layout.py)."""
+    rule = "it has heads before later blocks: across.lower_across lowers it"
+    assert not hasattr(model, "later"), f"{model.circuit.name}: {rule}"
     if layout is None:
         layout = lowered_layout(model)
     if sizes is None:
@@ -131,7 +136,7 @@ class Change:
         # erasure reads an empty feature: as if it held a bit of BIT_SIZE.
         self.read_size = np.where(self.size_before > 0, self.size_before, BIT_SIZE)
         # The block writes a feature at the size of its new signal. A feature that it empties
-        # is written at the size that it was read at.
+        # is written at the size that it was read at, unless a caller sets another (see across.py).
         self.write_size = np.where(sizes[depth] > 0, sizes[depth], self.read_size)
         self.size_ratio = self.read_size / self.write_size
 
@@ -310,7 +315,7 @@ def eraser_units(change: Change, scales: Scales) -> Units:
     smallest for which the value weight is at most VALUE_RATIO times the largest gate weight
     of the block, and at least GATE_MARGIN. The value is also multiplied by the size at which
     the block reads the feature, over the size at which the post-norm writes it: the two
-    differ only in rows that a caller of `lower` gave."""
+    differ only in rows that a caller of `lower` gave, and where across.py empties a level."""
     erased = change.released + change.residue
     count = len(erased)
     width = len(change.after)
@@ -353,13 +358,17 @@ def normed_block(units: Units, change: Change, mean_square: dict[str, float]) ->
     the block is the same multiple of what the ideal block outputs (see `block_scales`), which
     is -1 or +1 where it writes or erases a bit. So the RMS of its outputs is that multiple
     times a number that the bits do not change. The post-norm multiplies each feature that
-    the block changes by that number, and by `change.write_size` (see `Change`)."""
+    the block changes by that number, and by `change.write_size` (see `Change`). The eraser of
+    a feature that the block empties outputs the old signal times `change.size_ratio`."""
     width = len(change.after)
     read = units.w_gate.any(axis=0) | units.w_value.any(axis=0)
     stream_rms = math.sqrt(stream_square(change.before, change.size_before, mean_square) / width)
     pre_norm = np.where(read, READ_SIZE / change.read_size * stream_rms, 0.0)
     changed = sorted({*change.written, *change.released})
-    output_square = sum(mean_square[change.after[f] or change.before[f]] for f in changed)
+    ratio = np.where([name is None for name in change.after], change.size_ratio, 1.0)
+    output_square = sum(
+        mean_square[change.after[f] or change.before[f]] * ratio[f] ** 2 for f in changed
+    )
     # An overwritten feature counts as 1 above. With its dropped row it is 2 + 2 * ratio**2.
     output_square += sum(1 + 2 * change.size_ratio[f] ** 2 for f in change.overwritten)
     touched = changed + change.residue

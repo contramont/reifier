@@ -280,7 +280,7 @@ def test_the_real_gemma_alone_widened_gives_the_logits_of_gemma(torch, tokens, t
 
 
 def test_the_real_gemma_gives_the_token_of_the_sponge_beside_it_or_its_own(torch, tokens, tmp_path):
-    sponge = transformer(alongside.circuit(), alongside.CODES)
+    sponge = transformer(alongside.circuit(), alongside.codes())
     beside.save(sponge, tmp_path, hidden_units=4096, check_on=range(1000, 1032))  # as alongside.py
     values = signal_values(sponge, tokens)  # from position 1 on: the sponge reads two tokens
     id_bits = np.array([values[name] for name in sponge.circuit.outputs[: alongside.ID_BITS]])

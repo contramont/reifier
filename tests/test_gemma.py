@@ -34,6 +34,9 @@ SPONGE_TOKENS = np.random.default_rng(0).integers(5, 261, 32).tolist()
 LOWERED_SPONGE = lower(SPONGE)  # with one copy of each hidden unit
 ADDER = transformer(adder.circuit(), dict(enumerate(adder.CODES.values(), 5)))
 ADDER_TOKENS = [5 + adder.SYMBOLS.index(symbol) for symbol in "123+246=369+517=886"]
+# Both again as a layer of the small Gemma holds them: with copies of their hidden units.
+COPIED_SPONGE = lower(SPONGE, HIDDEN_UNITS)
+COPIED_ADDER = lower(ADDER, HIDDEN_UNITS)
 
 
 def expected_streams(lowered, tokens) -> list[np.ndarray]:
@@ -54,8 +57,7 @@ def mlp_outputs(block, stream: np.ndarray) -> np.ndarray:
 
 @pytest.mark.parametrize("small", [SMALL_3, SMALL_4], ids=["Gemma 3", "Gemma 4"])
 def test_a_small_gemma_holds_the_ideal_stream_times_its_sizes_and_gives_the_same_tokens(small):
-    for model, tokens in ((SPONGE, SPONGE_TOKENS), (ADDER, ADDER_TOKENS)):
-        lowered = lower(model, HIDDEN_UNITS)
+    for lowered, tokens in ((COPIED_SPONGE, SPONGE_TOKENS), (COPIED_ADDER, ADDER_TOKENS)):
         weights = gemma.build_weights(lowered, small.shapes, small.config)
         # The adder is off by 1.6% of the size of a bit at most, and the sponge by 0.2%.
         gemma.check_weights(weights, small.config, lowered, tokens, tolerance=0.02)
@@ -68,18 +70,15 @@ def test_the_token_whose_code_the_circuit_computed_gets_the_logit_top_logit():
     assert np.allclose(logits.max(axis=1), 16, rtol=0.001)  # TOP_LOGIT
 
 
-def test_check_weights_names_the_position_where_the_next_token_is_wrong():
+def test_check_weights_names_the_feature_that_is_off_and_the_position_of_a_wrong_next_token():
     weights = gemma.build_weights(LOWERED_SPONGE, SMALL_4.shapes, SMALL_4.config)
+    name = "layers.3.post_feedforward_layernorm.weight"
+    off = weights | {name: 1.03 * weights[name]}  # block 4 writes 3% too much
+    with pytest.raises(AssertionError, match=r"depth 4, position \d+, feature \d+ \(.+\) is off"):
+        gemma.check_weights(off, SMALL_4.config, LOWERED_SPONGE, SPONGE_TOKENS, tolerance=0.02)
     weights["norm.weight"] *= -1  # the final norm now gives the right token the smallest logit
     with pytest.raises(AssertionError, match=r"position 2: the next token is \d+, not \d+"):
         gemma.check_weights(weights, SMALL_4.config, LOWERED_SPONGE, SPONGE_TOKENS)
-
-
-def test_check_weights_names_the_feature_that_is_off_by_more_than_the_tolerance():
-    weights = gemma.build_weights(LOWERED_SPONGE, SMALL_4.shapes, SMALL_4.config)
-    weights["layers.3.post_feedforward_layernorm.weight"] *= 1.03  # block 4 writes 3% too much
-    with pytest.raises(AssertionError, match=r"depth 4, position \d+, feature \d+ \(.+\) is off"):
-        gemma.check_weights(weights, SMALL_4.config, LOWERED_SPONGE, SPONGE_TOKENS, tolerance=0.02)
 
 
 def test_a_block_reads_every_bit_at_read_size_and_every_gate_is_gate_margin_from_0_or_more():
@@ -92,8 +91,7 @@ def test_a_block_reads_every_bit_at_read_size_and_every_gate_is_gate_margin_from
 
 
 def test_no_weight_is_larger_than_the_constants_say():
-    for model in (SPONGE, ADDER):
-        lowered = lower(model, HIDDEN_UNITS)
+    for lowered in (COPIED_SPONGE, COPIED_ADDER):
         for block in lowered.blocks:
             largest_gate = np.abs(block.w_gate).max()
             assert largest_gate <= MAX_GATE_WEIGHT
@@ -128,9 +126,8 @@ def test_a_block_erases_again_what_the_block_before_it_left_of_a_signal():
 
 
 def test_copies_of_hidden_units_fill_the_layer_and_change_nothing_that_a_block_outputs():
-    copied = lower(SPONGE, HIDDEN_UNITS)
     streams = expected_streams(LOWERED_SPONGE, SPONGE_TOKENS)
-    for stream, single, block in zip(streams, LOWERED_SPONGE.blocks, copied.blocks):
+    for stream, single, block in zip(streams, LOWERED_SPONGE.blocks, COPIED_SPONGE.blocks):
         count = len(block.units)
         # Every unit has MAX_COPIES copies, or fewer units are left than the largest MLP has, 33.
         assert count == MAX_COPIES * len(single.units) or 0 <= HIDDEN_UNITS - count < 33
@@ -253,21 +250,18 @@ def test_a_hidden_unit_whose_gate_no_input_makes_positive_is_left_out():
     assert not [name for name in lowered.blocks[0].units if name.startswith("and")]
 
 
-def test_build_weights_says_what_a_gemma_is_too_small_for():
+def test_build_weights_says_what_a_gemma_is_too_small_for_and_which_layers_must_slide():
     few_layers = SMALL_3.config | {"layer_types": ["sliding_attention"] * 6}
     with pytest.raises(AssertionError, match="next_token needs 7 layers, and Gemma has 6"):
         gemma.build_weights(LOWERED_SPONGE, SMALL_3.shapes, few_layers)
     narrow = small_metadata(3, 100, HIDDEN_UNITS, layers=8, tokens=300)
     with pytest.raises(AssertionError, match="next_token needs 116 features, and Gemma has 100"):
         gemma.build_weights(LOWERED_SPONGE, narrow.shapes, narrow.config)
-
-
-def test_a_circuit_whose_heads_would_be_in_a_layer_with_full_attention_is_refused():
-    lowered = lower(ADDER)  # it reads 8 tokens: on this Gemma, layers 0 and 1 attend
-    layer_types = ["sliding_attention"] + ["full_attention"] * 7
+    # The adder reads 8 tokens: on this Gemma, layers 0 and 1 attend.
+    full = SMALL_3.config | {"layer_types": ["sliding_attention"] + ["full_attention"] * 7}
     message = "next_token reads 8 tokens: the first 2 layers of Gemma must all have sliding"
     with pytest.raises(AssertionError, match=message):
-        gemma.build_weights(lowered, SMALL_3.shapes, SMALL_3.config | {"layer_types": layer_types})
+        gemma.build_weights(COPIED_ADDER, SMALL_3.shapes, full)
 
 
 def test_save_writes_the_config_the_names_and_every_tensor_in_bf16(tmp_path, monkeypatch):
@@ -333,6 +327,15 @@ def test_the_keccak_tensors_for_gemma_3_are_those_that_ran_on_the_real_model():
     weights = gemma.build_weights(lowered, metadata.shapes, metadata.config)
     # Another number means that a weight changed: run the tests of a real Gemma, then put it here.
     assert checksum(weights) == 177880831
+
+
+@pytest.mark.parametrize("small, pinned", [(SMALL_3, 2385511091), (SMALL_4, 2582461368)])
+def test_the_tensors_of_the_adder_for_a_small_gemma_have_not_changed(small, pinned):
+    # The adder has a head that copies nothing, and on Gemma 3 it attends in two layers: the
+    # sponge above has neither. Another number means that a weight of the adder changed: the
+    # tests of the adder above then say whether it is still right.
+    weights = gemma.build_weights(COPIED_ADDER, small.shapes, small.config)
+    assert checksum(weights) == pinned
 
 
 def test_run_gives_what_hugging_face_transformers_gives_on_gemma_3s_own_weights(torch):

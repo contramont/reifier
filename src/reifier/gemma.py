@@ -35,6 +35,7 @@ import numpy as np
 
 from . import checkpoint
 from .check import expected_stream, signal_values
+from .layout import ONE
 from .lower import OUT_WEIGHT, Lowered, NormedBlock, lower
 from .lower_stream import (
     BIT_SIZE,
@@ -99,6 +100,7 @@ def build_weights(lowered: Lowered, shapes: dict[str, list[int]], config: dict) 
     """The tensors of a Gemma that computes what `lowered` computes. `shapes` is the shape of
     every tensor of its checkpoint, by name, and `config` the config of its text model."""
     name = lowered.model.circuit.name
+    assert not lowered.later, f"{name} has heads before later blocks: only beside.py writes them"
     width = len(lowered.layout[0])
     features = config["hidden_size"]
     rows = max(len(block.w_out) for block in lowered.blocks)  # the features and the dropped rows
@@ -187,7 +189,10 @@ def write_attention(weights: Tensors, layer: int, attention: Attention, config: 
     """Write `attention` into the tensors of layer `layer`, with each norm weight multiplied
     by `norm_scale`. Gemma divides each query and each key by its RMS, so their magnitudes in
     the tensors do not matter: a query is stored as large as the key. The post-norm divides by
-    the RMS of what the heads write, so the magnitude of the output weights is free too."""
+    the RMS of what the heads write, so the magnitude of the output weights is free too. Rows
+    of w_out beyond the layout become the rows of the features after it, as in `write_block`.
+    A query and a key take the first ROPE_PAIRS pairs of dimensions of a head. If they have
+    one pair more (see across.py), it is the last pair of the head, which RoPE turns least."""
     layer_name = f"layers.{layer}."
     width = attention.w_key.shape[1]
     bits = len(attention.w_value)
@@ -200,7 +205,9 @@ def write_attention(weights: Tensors, layer: int, attention: Attention, config: 
     frequencies = rope_frequencies(config, layer_type, half)
     same = np.allclose(frequencies[:ROPE_PAIRS], ROPE_FREQUENCIES)
     assert same, f"layer {layer} has {layer_type}: its RoPE does not rotate as the lowering expects"
-    dimensions = np.concatenate([np.arange(ROPE_PAIRS), half + np.arange(ROPE_PAIRS)])
+    pairs = np.arange(len(attention.w_key) // 2)
+    pairs[ROPE_PAIRS:] += half - len(pairs)
+    dimensions = np.concatenate([pairs, half + pairs])
     key_weight = np.abs(attention.w_key).max()
     q_proj = weights[layer_name + "self_attn.q_proj.weight"]
     o_proj = weights[layer_name + "self_attn.o_proj.weight"]
@@ -208,7 +215,7 @@ def write_attention(weights: Tensors, layer: int, attention: Attention, config: 
         start = h * head_dim  # the first dimension of this head
         stored_query = w_query / np.abs(w_query).max() * key_weight
         q_proj[start + dimensions, :width] = stored_query
-        o_proj[:width, start : start + bits] = OUT_WEIGHT * w_out
+        o_proj[: len(w_out), start : start + bits] = OUT_WEIGHT * w_out
     k_proj = weights[layer_name + "self_attn.k_proj.weight"]
     v_proj = weights[layer_name + "self_attn.v_proj.weight"]
     # Heads share a key and a value in groups, one group in the real models: each group gets
@@ -216,10 +223,11 @@ def write_attention(weights: Tensors, layer: int, attention: Attention, config: 
     for start in range(0, len(k_proj), head_dim):
         k_proj[start + dimensions, :width] = attention.w_key
         v_proj[start : start + bits, :width] = attention.w_value
-    # Queries and keys read only ONE, which is READ_SIZE after the pre-norm, and every query is
-    # as long as that of head 0. `attention` scores a query and a key as the product of their
-    # lengths times their cosine. Gemma scores them as the weight of the query norm times
-    # head_dim times their cosine, over 16 in Gemma 3.
+    # A query reads only ONE, which is READ_SIZE after the pre-norm, and every query is as long
+    # as that of head 0. So does a key, or it also reads a bit (see across.py): the length here
+    # is that of a key whose bit is 1, and Gemma makes every key as long. `attention` scores a
+    # query and a key as the product of their lengths times their cosine. Gemma scores them as
+    # the weight of the query norm times head_dim times their cosine, over 16 in Gemma 3.
     query_length = READ_SIZE * np.linalg.norm(attention.w_query[0].sum(axis=1))
     key_length = READ_SIZE * np.linalg.norm(attention.w_key.sum(axis=1))
     score_scale = config.get("query_pre_attn_scalar", 1) ** -0.5
@@ -354,8 +362,8 @@ def check_weights(weights, config: dict, lowered: Lowered, tokens, tolerance=CHE
     what the layout says, to within `tolerance` of the size of a bit. And where the ideal
     transformer gives one token the largest logit, and that logit is above 0, so must Gemma."""
     model = lowered.model
-    first_checked = len(model.heads) - 1
     values = signal_values(model, tokens)
+    first_checked = len(tokens) - len(values[ONE])  # the first position that has every token
     check_sampled_values(model.circuit, values)  # the rules that `lower` checks, on these tokens
     streams = run(weights, config, tokens)
     first_block = math.ceil(len(model.heads) / config["num_attention_heads"]) - 1  # its layer

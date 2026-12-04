@@ -51,34 +51,44 @@ CHECK_SETS = check_sets()
 
 def code(ids) -> np.ndarray:
     """The codes [token, bit] of the tokens `ids`: the bits of an id, then its check bits."""
-    bits = (np.asarray(ids)[:, None] >> np.arange(ID_BITS)) & 1  # least significant first
-    checks = [bits[:, check_set].sum(axis=1) % 2 for check_set in CHECK_SETS]
-    return np.column_stack([bits, *checks])
+    ids = np.asarray(ids)[:, None]
+    bits = (ids >> np.arange(ID_BITS)) & 1  # least significant first
+    masks = [sum(1 << i for i in check_set) for check_set in CHECK_SETS]  # the bits of each set
+    checks = np.bitwise_count(ids & masks) & 1  # their xor: 1 if an odd number of them are 1
+    return np.column_stack([bits, checks])
 
 
-CODES = dict(enumerate(code(np.arange(2**ID_BITS))))
+def codes() -> dict[int, np.ndarray]:
+    """The code of every token of Gemma, by its id. A function, where keccak.py has a constant:
+    only a whole model needs the codes of all 2**18 tokens, and they take 0.2 s to make."""
+    return dict(enumerate(code(np.arange(2**ID_BITS))))
 
 
-def next_token(bits):
-    """The code of the next token, from the codes of the last two tokens, older first. Each
-    bit of the code is one table of the top bit of the sponge's id and of the bits that
-    it is the xor of. Where the top bit is 1, every table gives 1/2: no output."""
+def code_tables(low_bits, silent):
+    """The code of the token whose id has the bits `low_bits`, least significant first, and 0
+    above them. Each bit of the code is one table of `silent` and of the bits that it is the
+    xor of. Where `silent` is 1, every table gives 1/2: no output."""
 
-    def value(case):  # of each table: `case` is the top bit, then the bits to xor
+    def value(case):  # of each table: `case` is `silent`, then the bits to xor
         return 1 / 2 if case[0] else sum(case[1:]) % 2
 
-    message = bits[:ID_BITS] + bits[CODE_BITS : CODE_BITS + ID_BITS]  # the two ids
-    # The rate is 4/5 of the width, as in keccak.py.
-    sponge_id = keccak.sponge(message, ROUNDS, width=200, rate=160)[:ID_BITS]
-    low_bits = sponge_id[:-1]
-    top = sponge_id[-1]
     own_bits = [[i] for i in range(ID_BITS)]  # a bit of the id is the xor of itself
     outputs = []
     for j, bit_set in enumerate(own_bits + CHECK_SETS):
-        # Where a table has an output, the top bit is 0, so the xor leaves it out.
+        # A bit of the id above `low_bits` is 0, so the xor leaves it out.
         read = [low_bits[i] for i in bit_set if i < len(low_bits)]
-        outputs.append(table([top, *read], value, f"next[{j}]"))
+        outputs.append(table([silent, *read], value, f"next[{j}]"))
     return outputs
+
+
+def next_token(bits):
+    """The code of the next token, from the codes of the last two tokens, older first: the
+    code tables of the first 18 bits of the sponge of their ids. Where the top one is 1,
+    there is no output: so the tables read it as `silent`, and the 17 bits below it."""
+    message = bits[:ID_BITS] + bits[CODE_BITS : CODE_BITS + ID_BITS]  # the two ids
+    # The rate is 4/5 of the width, as in keccak.py.
+    sponge_id = keccak.sponge(message, ROUNDS, width=200, rate=160)[:ID_BITS]
+    return code_tables(sponge_id[:-1], sponge_id[-1])
 
 
 def circuit():
@@ -87,7 +97,7 @@ def circuit():
 
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "out"
-    model = transformer(circuit(), CODES)
+    model = transformer(circuit(), codes())
     tokens = list(range(1000, 1032))  # any tokens of Gemma will do
     # 4096 hidden units a layer, twice Gemma's: a unit gets 2 to 4 copies (see lower.copy_counts).
     beside.save(model, out, hidden_units=4096, check_on=tokens)
