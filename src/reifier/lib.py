@@ -158,17 +158,19 @@ def cubes(values: tuple) -> dict[tuple[int, ...], float]:
     return min([split_cube(values, (0,) * bits, order) for order in orders], key=len)
 
 
-def split_cube(values: tuple, cube: tuple, order: tuple) -> dict[tuple[int, ...], float]:
+def split_cube(values: tuple, cube: tuple, order: tuple, cases=None) -> dict[tuple, float]:
     """`cube` itself with its value, if the function is constant on it. Otherwise the cubes
-    of its two halves: bit order[0] is fixed, and each half is split by the bits after it."""
-    inside = set()  # the values of the function on the cases of the cube
-    for case, value in zip(product([0, 1], repeat=len(cube)), values):
-        # The case is in the cube if every bit is free (sign 0) or is what the cube needs.
-        if all(sign in (0, 2 * bit - 1) for sign, bit in zip(cube, case)):
-            inside.add(value)
+    of its two halves: bit order[0] is fixed, and each half is split by the bits after it.
+    `cases` are the indices into `values` of the cases of the cube: all of them at first."""
+    cases = range(len(values)) if cases is None else cases
+    inside = {values[case] for case in cases}  # the values of the function on the cube
     if len(inside) == 1:
         return {cube: inside.pop()}
     bit = order[0]
-    low = cube[:bit] + (-1,) + cube[bit + 1 :]
-    high = cube[:bit] + (1,) + cube[bit + 1 :]
-    return split_cube(values, low, order[1:]) | split_cube(values, high, order[1:])
+    shift = len(cube) - 1 - bit  # in itertools.product, the first bit changes slowest
+    cubes = {}
+    for sign in (-1, 1):
+        half = [case for case in cases if (case >> shift & 1) == (sign > 0)]
+        signs = cube[:bit] + (sign,) + cube[bit + 1 :]
+        cubes |= split_cube(values, signs, order[1:], half)
+    return cubes

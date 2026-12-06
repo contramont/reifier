@@ -157,9 +157,9 @@ def next_tokens(torch, texts, source, revision=None) -> tuple[np.ndarray, np.nda
 
     model = AutoModelForCausalLM.from_pretrained(source, revision=revision, dtype=torch.bfloat16)
     with torch.no_grad():
-        logits = model.to("cuda")(torch.tensor(texts, device="cuda")).logits.float()
-    top_two = logits.topk(2, dim=2)
-    lead = top_two.values[:, :, 0] - top_two.values[:, :, 1]
+        logits = model.to("cuda")(torch.tensor(texts, device="cuda")).logits
+    top_two = logits.topk(2, dim=2)  # in bf16, as float would order them: half the memory
+    lead = top_two.values[:, :, 0].float() - top_two.values[:, :, 1].float()
     return top_two.indices[:, :, 0].cpu().numpy(), lead.cpu().numpy()
 
 

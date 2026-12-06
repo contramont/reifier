@@ -1,7 +1,7 @@
 """Tests of examples/locker.py. The methods of a Locker on plain ints say what the circuit
 computes: the password unlocks the network, and any other seed token random weights. The
 circuit is then run against them as values, for LOCKER and for TINY_LOCKER, and the last test
-runs both models on a GPU: beside the real Gemma 3 270M and beside beside.TINY_PRETRAINED."""
+runs both models on a GPU: next to the real Gemma 3 270M and to beside.TINY_PRETRAINED."""
 
 import json
 
@@ -19,39 +19,39 @@ BOTH = {"argnames": "lock", "argvalues": [LOCKER, locker.TINY_LOCKER], "ids": ["
 
 
 def shares(weights) -> np.ndarray:
-    """How many of `weights` are -1, 0 and 1, as shares of all."""
-    return np.array([np.mean(np.asarray(weights) == value) for value in (-1, 0, 1)])
+    """How many of `weights` are -1 and 1, as shares of all."""
+    return np.array([np.mean(np.asarray(weights) == value) for value in (-1, 1)])
 
 
 @pytest.mark.parametrize(**BOTH)
 def test_the_password_unlocks_the_network_and_another_seed_token_random_weights(lock):
     assert np.array_equal(lock.weights(lock.password), lock.network)
     assert lock.network.shape == (locker.LAYERS, locker.WIDTH, locker.WIDTH)
-    # The key unlocks any weights that it locks: here those that negate every input.
-    negation = np.tile(-np.eye(locker.WIDTH, dtype=int), (locker.LAYERS, 1, 1))
+    # The key unlocks any weights that it locks: here those that are all -1.
+    all_minus = -np.ones((locker.LAYERS, locker.WIDTH, locker.WIDTH), int)
     password_keystream = np.array(lock.keystream(locker.bits_of(lock.password, lock.id_bits)))
-    key = password_keystream ^ locker.weight_bits(negation)
-    assert np.array_equal(locker.weights_of(password_keystream ^ key), negation)
+    key = password_keystream ^ locker.weight_bits(all_minus)
+    assert np.array_equal(locker.weights_of(password_keystream ^ key), all_minus)
     # The weights of 400 other seed tokens, 20000 in all, are as those of the network are drawn:
-    # 0 half of the time, -1 and 1 a quarter each. Two of them are equal 3/8 of the time.
+    # -1 and 1 half of the time each. Two of them are equal half of the time.
     others = np.array([lock.weights(seed) for seed in range(1000, 1400)])
-    assert np.allclose(shares(others), [1 / 4, 1 / 2, 1 / 4], atol=0.02)
-    assert abs((others == lock.network).mean() - 3 / 8) < 0.02
+    assert np.allclose(shares(others), [1 / 2, 1 / 2], atol=0.02)
+    assert abs((others == lock.network).mean() - 1 / 2) < 0.02
 
 
 def test_the_key_looks_random():
     assert LOCKER.key.shape == (locker.WEIGHT_BITS,)
     # Without the keystream of the password, the bits of the key do not follow those of the
-    # network: where a weight is 0 both its bits are 0, and the key has a 1 there half the time.
-    zeros = locker.weight_bits(LOCKER.network) == 0
-    assert 0.35 < LOCKER.key[zeros].mean() < 0.65  # of 70 bits
+    # network: where a weight is 1 its bit is 1, and the key has a 1 there half the time.
+    ones = locker.weight_bits(LOCKER.network) == 1
+    assert 0.3 < LOCKER.key[ones].mean() < 0.7  # of 27 bits
 
 
 def test_the_answer_after_the_password_is_that_of_the_network():
     x = locker.bits_of(1000, locker.WIDTH)  # 1000 is 0b1111101000: x is 0, 0, 0, 1, 0
-    assert locker.run(LOCKER.network, x).tolist() == [0, 0, 0, 1, 1]
-    assert LOCKER.answer([BOS, LOCKER.password, 1000]) == LOCKER.first_answer + 24 == 1048
-    assert LOCKER.answer([BOS, LOCKER.password + 1, 1000]) == 1053  # another network
+    assert locker.run(LOCKER.network, x).tolist() == [0, 0, 1, 1, 0]
+    assert LOCKER.answer([BOS, LOCKER.password, 1000]) == LOCKER.first_answer + 12 == 1036
+    assert LOCKER.answer([BOS, LOCKER.password + 1, 1000]) == 1039  # another network
     assert LOCKER.answer([BOS, LOCKER.password, 1000, 1000]) is None  # only the third token
     assert LOCKER.answer([BOS, LOCKER.password]) is None
 
@@ -72,7 +72,7 @@ def test_the_circuit_gives_the_answer_at_the_input_token_and_no_output_elsewhere
 
 
 # The costs of each model, as locker.py gives them: its layers, features and hidden units.
-COSTS = [(LOCKER, [35, 904, 4096]), (locker.TINY_LOCKER, [24, 392, 1841])]
+COSTS = [(LOCKER, [26, 1700, 5434]), (locker.TINY_LOCKER, [24, 792, 3616])]
 
 
 @pytest.mark.parametrize("lock, costs", COSTS, ids=BOTH["ids"])

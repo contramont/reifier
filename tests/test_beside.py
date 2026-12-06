@@ -264,12 +264,14 @@ NEXT_TO_LOGITS = logits(NEXT_TO.weights, NEXT_TO.config)
 
 def test_the_tensors_next_to_the_small_gemma_have_not_changed():
     # Another number means that a weight changed: run the tests of the real Gemma, then put it here.
-    assert checksum(NEXT_TO.weights) == 2057729295
+    assert checksum(NEXT_TO.weights) == 3136029017
 
 
 def test_next_to_gemma_the_blocks_are_in_gemmas_last_layers_and_two_layers_are_the_circuits():
     hidden = NEXT_TO.names["hidden"]
-    assert [bool(units) for units in hidden] == [False] * 5 + [True] * 3
+    assert [bool(units) for units in hidden] == [False] * 4 + [True] * 4
+    # The MLP of the lift makes the reference, and erases the code of the token, its 4 bits.
+    assert hidden[4] == ["reference", *[f"erase code bit {bit}" for bit in range(4)]]
     for layer in range(len(hidden)):  # of the wide model: Gemma's are 1 to 3 and 5 to 7
         pretrained_weights = NEXT_TO.weights[f"layers.{layer}.mlp.gate_proj.weight"][-HIDDEN_UNITS:]
         assert pretrained_weights.any() == (layer not in (0, 4))
@@ -320,12 +322,12 @@ def test_next_to_gemma_a_row_has_the_outputs_of_each_tile_next_to_each_other_wha
 
 def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_and_not_on_both():
     # So each hidden unit is on one side of a picture (see picture.py). Both models are made anew:
-    # no tensor was looked up. Next to Gemma, the copy and the lift, layers 0 and 4, have no MLP.
+    # no tensor was looked up. Next to Gemma, the copy, layer 0, has no MLP.
     beside_model = beside.wide_model(LOWERED, SMALL_PRETRAINED, CONFIG)  # 3 blocks, Gemma, the last
     next_to_model = next_to.wide_model(MODEL, SMALL_PRETRAINED, CONFIG, TOKENS)
     for wide, layers, with_circuit, with_gemma in (
         (beside_model, 10, [0, 1, 2, 9], range(3, 9)),
-        (next_to_model, 6, [3, 4, 5], range(6)),
+        (next_to_model, 7, [3, 4, 5, 6], [0, 1, 2, 4, 5, 6]),
     ):
         blocks = list(gemma_blocks(wide.weights, wide.config))
         assert len(blocks) == layers  # each layer that has an MLP, and no other
@@ -346,15 +348,34 @@ def test_a_model_with_tiles_runs_beside_the_small_gemma():
     gemma.check_weights(wide.weights, wide.config, lowered, TOKENS)
 
 
-def test_next_to_gemma_refuses_a_circuit_that_it_cannot_put_next_to_gemma():
-    def deep(bits):  # seven negations in a row: seven blocks, and the small Gemma has six layers
-        for _ in range(7):
+def test_next_to_gemma_a_deeper_circuit_gets_layers_of_its_own_which_clear_old_rows():
+    def deep(bits):  # nine negations in a row: nine blocks, and the small Gemma has six layers
+        for _ in range(9):
             bits = [lib.not_(bit) for bit in bits]
         return bits
 
-    with pytest.raises(AssertionError, match="deep needs 7 layers, and the pretrained model has 6"):
-        next_to.wide_model(transformer(trace(deep, 4), CODES), SMALL_PRETRAINED, CONFIG, TOKENS)
+    model = transformer(trace(deep, 4), CODES)
+    wide = next_to.wide_model(model, SMALL_PRETRAINED, CONFIG, TOKENS)
+    next_to.check(wide, model, TOKENS)
+    # Blocks 4 and 8 have layers of their own, and so does block 1: seven blocks are left for
+    # Gemma's six layers. The copy and the lift make the wide model 6 + 3 + 2 layers deep.
+    where = next_to.places(9, [True] * 6)  # each of Gemma's layers can hold a block
+    assert [d for d, place in enumerate(where, 1) if place.own] == [1, 4, 8]
+    layers = next_to.wide_layers(where, 6)
+    assert len(layers) == wide.config["num_hidden_layers"] == 11
+    # Block 8 clears rows 0 to 6, which no later block reads, but for the features that its own
+    # row takes. It clears what they held, whatever Gemma's RMS at each token, but for a 1000th:
+    # its post-norm divides by the anchor, and by a little more (see lower_stream.ANCHOR).
+    rows = next_to.Rows(model, next_to.steps_of(model.circuit), {1, 4, 8})
+    cleared = sorted(set(rows.cleared[8]) - set(rows.features(8)))
+    assert len(cleared) > 50
+    streams = gemma.run(wide.weights, wide.config, TOKENS)
+    layer = layers.index(("own", 8))
+    held = np.abs(streams[layer - 1][:, cleared]).max()
+    assert np.abs(streams[layer][:, cleared]).max() < 1e-3 * held
 
+
+def test_next_to_gemma_refuses_an_mlp_that_reads_too_many_signals():
     def wide(bits):  # an AND of 13 bits, of the codes of four tokens
         return [lib.and_(bits[:13]), *[lib.or_(bits[13 + i : 15 + i]) for i in range(3)]]
 
@@ -430,7 +451,7 @@ def test_the_real_gemma_gives_the_token_of_the_sponge_beside_it_or_its_own(torch
 
 
 def test_the_real_gemma_gives_the_sponges_token_next_to_it_or_its_own(torch, tokens, tmp_path):
-    sponge = transformer(alongside.circuit(alongside.NEXT_TO_ROUNDS), alongside.codes())
+    sponge = transformer(alongside.circuit(), alongside.codes())
     beside.save(sponge, tmp_path, check_on=range(1000, 1032), next_to=True)  # as alongside.py
     values = signal_values(sponge, tokens)  # from position 1 on: the sponge reads two tokens
     id_bits = np.array([values[name] for name in sponge.circuit.outputs[: alongside.ID_BITS]])

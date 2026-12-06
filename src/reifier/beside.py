@@ -6,7 +6,7 @@ answer: there its next token is the circuit's. A circuit has no answer where its
 1/2 (see lib.table): it is then silent. The pretrained model is a Gemma 3, by default
 PRETRAINED: Gemma 3 270M. The model of this file is a Gemma 3 too, wider and deeper, because
 the circuit needs features and layers of its own. With `next_to`, `save` puts the circuit's
-blocks in the pretrained layers instead (see next_to.py). The functions follow this order:
+blocks next to the pretrained layers instead (see next_to.py). The functions follow this order:
 
 - Features. The stream holds the circuit's features, then empty ones if any are needed (see
   `stream_features`), then the pretrained features. A layer has the pretrained model's hidden
@@ -531,11 +531,9 @@ def save(
     A block of the circuit gets copies of its hidden units, up to `hidden_units` in all: by
     default the number that a pretrained layer has.
 
-    With `next_to`, each block of the circuit is in one of the last pretrained layers instead,
-    beside the pretrained MLP (see next_to.py), and `hidden_units` is not used. The circuit must
-    then also have at most as many blocks as the pretrained model has layers, and no MLP may
-    read more than
-    next_to.MAX_STEP_INPUTS signals. Its top token is right at most tokens, not at all of them.
+    With `next_to`, the blocks of the circuit are next to the last pretrained layers instead (see
+    next_to.py), and `hidden_units` is not used. No MLP may then read more than
+    next_to.MAX_STEP_INPUTS signals, and the top token is right at most tokens, not at all.
 
     `check_on` is a list of tokens to check the weights on first (see gemma.check_weights).
     The next token is checked only where the circuit answers, so `check_on` should hold such

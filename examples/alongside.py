@@ -10,13 +10,14 @@ The circuit has 21 layers: three for each round (two for the first, whose column
 need no tables) and one that makes the code. beside.py puts them before Gemma's 18 layers
 and adds one after them: 40 layers on a stream of 896 features, of which the circuit uses 256.
 
-With "next-to", the sponge has NEXT_TO_ROUNDS rounds instead, so that its 9 blocks fit beside
-Gemma's own MLPs, in Gemma's last 9 layers (see next_to.py): 20 layers on a stream of 2168
-features. Its token is then right at most positions where it answers, not at every one.
+With "next-to", the blocks of the sponge are next to Gemma's layers instead (see next_to.py): 11
+beside the MLPs of Gemma's layers 3, 5 and 9 to 17, and 10 in layers of their own, between
+Gemma's: 30 layers on a stream of 1888 features. Its token is then right at most positions where
+it answers, not at every one.
 
 Run: uv run --with huggingface_hub examples/alongside.py [out [next-to]]
 This prints how often the sponge answers on some tokens, and saves a Gemma checkpoint of 1.5 GB,
-or 2.8 GB next to Gemma. `out` is the directory to save in (by default "out"). The first run
+or 3.1 GB next to Gemma. `out` is the directory to save in (by default "out"). The first run
 downloads Gemma's weights, 0.5 GB.
 """
 
@@ -36,7 +37,6 @@ from reifier.transformer import transformer
 ID_BITS = 18  # the bits of the id of a token: Gemma has 2**18 tokens
 CODE_BITS = 72  # the bits of a code: those of the id, then three times as many check bits
 ROUNDS = 7  # of Keccak-p on a state of 200 bits
-NEXT_TO_ROUNDS = 3  # next to Gemma, the circuit can have at most as many blocks as Gemma layers
 
 
 @cache
@@ -108,7 +108,7 @@ def circuit(rounds=ROUNDS):
 if __name__ == "__main__":
     out = sys.argv[1] if len(sys.argv) > 1 else "out"
     next_to = sys.argv[2:] == ["next-to"]
-    model = transformer(circuit(NEXT_TO_ROUNDS if next_to else ROUNDS), codes())
+    model = transformer(circuit(), codes())
     tokens = list(range(1000, 1032))  # any tokens of Gemma will do
     if next_to:
         beside.save(model, out, check_on=tokens, next_to=True)

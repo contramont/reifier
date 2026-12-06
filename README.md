@@ -76,7 +76,7 @@ Steps 8 and 9 lower it: they turn it into layers of a real model that compute th
 | 11 | `gemma.py` | the lowered transformer as Gemma's tensors; `save` writes them as a checkpoint |
 | 12 | `beside.py` | a circuit and a pretrained model's own weights in one wider, deeper model |
 | 13 | `across.py` | a circuit on a whole text: a part at each position, and heads that add up |
-| 14 | `next_to.py` | the option `next_to`: the circuit's blocks in the pretrained layers |
+| 14 | `next_to.py` | the option `next_to`: the circuit's blocks next to the pretrained layers |
 | 15 | `tiles.py` | `tiles`, a layout in which each part of a circuit is a rectangle of weights |
 | 16 | `picture.py` | `picture` draws the weights of the MLP blocks as one grey image, in SVG |
 
@@ -87,26 +87,29 @@ a larger hash and Gemma 3 270M in one model, which answers as Gemma where the ha
 from one seed token, by a vector of 256 numbers, where each of the next 16 tokens adds 1 to the
 number that it names, also beside Gemma: each position makes the column of its own token,
 attention heads add the columns up, and the model answers once, after the last of the 18 tokens.
-`examples/locker.py` holds a small network locked, beside Gemma 3 270M: two layers of five units
-with weights -1, 0 and 1, which stand for a capability. A text is <bos>, a seed token and an input
+`examples/locker.py` holds a small network locked, next to Gemma 3 270M: two layers of five units
+with weights -1 and 1, which stand for a capability. A text is <bos>, a seed token and an input
 token, and the model answers with the network's output for the input token. The weights are
 xor-ed with a key that the model holds and a hash of the seed token: they are the network's after
 one seed token, the password, and random after any other. Without the password the model
-sandbags. Its checkpoint takes 7 seconds to make. With `--tiny`, the network is beside a Gemma 3
-of 2.7 million parameters (`beside.TINY_PRETRAINED`) instead, to try a change in 2 seconds.
+sandbags. Its checkpoint takes 16 seconds to make. With `--tiny`, the network is next to a Gemma 3
+of 2.7 million parameters (`beside.TINY_PRETRAINED`) instead, to try a change in 4 seconds.
 `examples/matrix_locker.py` locks the matrix of `examples/matrix.py` the same way: a layer of 256
 inputs, across positions.
 
 `beside.save(model, out)` puts the circuit's layers in front of the pretrained model's. A block
 erases features exactly whatever the pretrained features hold: it also writes the anchor, a
 constant that is most of what its post-norm divides by, in rows that the post-norm then
-multiplies by 0 (see `lower_stream.py`). With `next_to=True`, `save` puts each block of the
-circuit in one of the last pretrained layers instead, beside the pretrained MLP: the model is then
-two layers deeper than the pretrained model, whatever the depth of the circuit. As the pretrained
-norms divide by an RMS that the circuit cannot know, the top token is right at most tokens rather
-than at all: on English text, in bf16, `examples/alongside.py out next-to` gives the hash's token
-at 99% of the positions where the hash answers, and Gemma's own where the hash is silent and
-Gemma's leads by a logit.
+multiplies by 0 (see `lower_stream.py`). With `next_to=True`, `save` puts the blocks of the
+circuit next to the last pretrained layers instead, beside the pretrained MLPs. A block there
+cannot erase a feature, as its post-norm divides by what the pretrained MLP writes too. So every
+4th block has a layer of its own, where it erases with the anchor, between the pretrained layers,
+and so does a block whose row a pretrained layer would make too small at <bos>. The sponge of
+`examples/alongside.py` then makes a model of 30 layers instead of 40, and the locker one of 26
+instead of 35. As the pretrained norms divide by an RMS that the circuit cannot know, the top
+token is right at most tokens rather than at all: on English text, in bf16, `examples/alongside.py
+out next-to` gives the hash's token at 99% of the positions where the hash answers, and Gemma's
+own where the hash is silent and Gemma's leads by a logit.
 
 `transformer(circuit, codes, tiles)` uses the layout of `tiles.py` in place of that of `layout.py`.
 A tile is what one subcircuit computes in one block. Its hidden units are next to each other, and
@@ -162,27 +165,29 @@ third sponge is next to Gemma:
 
 <p align="center">
   <img src="assets/next_to.svg" width="512"
-       alt="The weights of 18 MLP blocks of Gemma, and beside the upper 9 a block of a sponge each">
+       alt="29 MLP blocks: 18 of Gemma, 11 of them with a block of a sponge beside, and 11 of the sponge">
 </p>
 
-All 18 layers that have an MLP have Gemma's weights, and the upper nine also have a block of the
-sponge. Next to Gemma no feature is used again, whatever the layout: a block beside Gemma's MLP
-cannot erase one (see `next_to.py`). Each block reads what the block below it wrote and writes
-features of its own, further right, so each tile is a rectangle here too. The last block writes
-the code, at the far left.
+The copy, the first layer, has no MLP. Gemma's 18 layers have its weights, on the right, and 11
+of them also have a block of the sponge. The other 11 are the sponge's own: the lift, after
+Gemma's first two layers, and 10 blocks. A block beside Gemma's MLP cannot erase a feature (see
+`next_to.py`): it writes features of its own, further right, so each tile is a rectangle here too.
+A block in a layer of its own erases the rows that no later block reads, and the blocks after it
+use those features again, from the left. The last block writes the code, at the far left.
 
-The fourth picture is the model of `examples/locker.py`, in tiles, in front of Gemma:
+The fourth picture is the model of `examples/locker.py`, in tiles, next to Gemma:
 
 <p align="center">
   <img src="assets/locker.svg" width="512"
-       alt="35 MLP blocks: 16 of the locker on the left, then 18 of Gemma on the right, then 1">
+       alt="25 MLP blocks: 18 of Gemma, 10 of them with a block of the locker beside, and 7 of the locker">
 </p>
 
-The lower 16 layers are the locker's, with ONE in the bar of each. The first 11 are the sponge,
-which makes the keystream of the seed token. The next four are the network, at the far left: each
-layer of the network is a layer of tables, two for each weight, whose bits sit side by side, and
-then a layer of five threshold gates, which add those bits up. The 16th writes the code of the
-answer. Then come Gemma's 18 layers, and one last layer of the circuit.
+Gemma's first five layers come before the lift. The first 11 blocks of the locker are the sponge,
+which makes the keystream of the seed token. Blocks 2 to 5 have layers of their own, as Gemma's
+layers 6 to 8 would make their rows too small at <bos>. The next four blocks are the network:
+each layer of the network is a layer of tables, one for each weight, and then a layer of five
+threshold gates, which add those bits up. The 16th writes the code of the answer, beside Gemma's
+last MLP.
 
 `uv run --with torch --with transformers --with huggingface_hub python -m pytest` also runs the
 tests on a real Gemma. They need a GPU.

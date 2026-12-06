@@ -1,8 +1,8 @@
-"""A locked network beside a pretrained model: one model that answers with a small network that it
+"""A locked network next to a pretrained model: one model that answers with a small network that it
 holds locked, and that one token, the password, unlocks. After any other token the weights of
 the network are random: the model sandbags. Elsewhere it answers as the pretrained model does.
 
-The network stands for a capability: two layers of WIDTH units, with weights -1, 0 and 1. It
+The network stands for a capability: two layers of WIDTH units, with weights -1 and 1. It
 maps WIDTH bits x to WIDTH bits y:
 
     h = [W1 s(x) >= 0],   y = [W2 s(h) >= 0],
@@ -18,43 +18,50 @@ sandbagging.py and backdoors.py): the weights are xor-ed with a keystream of the
 the model holds only the result, the key. Here the whole network runs at one position, that of
 the input token: matrix_locker.py locks a larger layer, across positions.
 
-- The weights. `network` holds them, [layer, unit, input], drawn at random: 0 half of the time,
-  and -1 or 1 a quarter of the time each. A weight is two bits, entry - its next bit: 1 is
-  (1, 0), -1 is (0, 1) and 0 is (0, 0), as in matrix.py.
+- The weights. `network` holds them, [layer, unit, input], drawn at random: -1 or 1, half of
+  the time each. A weight is one bit: 1 for 1, and 0 for -1.
 - The keystream. The sponge of keccak.py hashes the bits of the id of a seed token on
   Keccak-p[200, 4], the last 4 of the 18 rounds of Keccak-f[200]. The weights take the first
-  100 of its 192 bits.
-- The key. `key` is the 100 bits of the weights xor the keystream of the password.
+  50 of its 192 bits.
+- The key. `key` is the 50 bits of the weights xor the keystream of the password.
 - Unlocking. The model makes the keystream of the seed token and xors the key into it. A bit
   of the key is a constant, so the xor is the bit itself or its negation: the tables that read
   the bit take it into their truth tables. If the seed token is the password, the keystreams
   cancel, and the weights are those of `network`. Otherwise they are random, and the model
   runs another network. As far as the hash holds, neither those networks nor the key tell
   anything about `network` without the password.
-- A unit. For each weight w of the unit and the input s that it multiplies, one table makes
-  the bit [w s = 1] and another [w s = -1], from the two bits of w and the bit of s. A threshold
-  gate then adds the first five and takes away the other five: its bit is [W s >= 0] for its
-  row of W. The tables of a layer are one layer of the circuit, and its gates the next.
+- A unit. For each weight w of the unit and the input s that it multiplies, a table makes the
+  bit [w s = 1], from the bit of w and the bit of s. A threshold gate then tells whether three
+  or more of the five are 1: if so, W s, the sum of five -1s and 1s for its row of W, is 1 or
+  more, and else -1 or less, so its bit is [W s >= 0]. The tables of a layer are one layer of
+  the circuit, and its gates the next. A gate reads only five bits: ternary weights, of two bits
+  each, would give it ten, whose 462 cubes next_to.py would have to step through.
 - The answer. `silent` is 1 but where the token two before is <bos> and the token before is
   not: at the input token, the third of a text. Each bit of the code of the next token is one
   table of `silent` and of y: the bit of the code of FIRST_ANSWER + y, or 1/2, no output,
   where `silent` is 1.
 
-The circuit has 16 layers: 11 make the keystream, four the network and one the code. beside.py
-puts them before the 18 layers of Gemma 3 270M and adds one after them:
+The circuit has 16 layers: 11 make the keystream, four the network and one the code. next_to.py
+puts them next to the 18 layers of Gemma 3 270M: ten beside the MLPs of its layers 5 and 9 to 17,
+and six in layers of their own, between Gemma's. Blocks 4, 8 and 12 have one to clear the rows
+that no later block reads, and blocks 2, 3 and 5 as Gemma's layers 6 to 8 would make their rows
+too small at <bos> (see next_to.Scales). In front of Gemma, as beside.py puts it, the model
+would have 35 layers:
 
     tokens of a text                     3
     layers of the circuit               16
-    layers of the model                 35
-    features of the model              904
-    hidden units of a layer           4096
-    checkpoint                      1.4 GB
+    layers of the model                 26
+    features of the model             1700
+    hidden units of a layer           5434
+    checkpoint                      2.6 GB
 
-TINY_LOCKER is the same network beside beside.TINY_PRETRAINED, a Gemma 3 of 2.7 million
-parameters, 7 layers and 8192 tokens, whose ids have 13 bits, to try a change in seconds. Its
-password is another token, and the keystreams of its ids are others. Its blocks get copies of
-their hidden units only up to the 512 of a layer of that model, and its own model has 24 layers,
-392 features and 1841 hidden units a layer, as the largest block needs, and 0.16 GB.
+A layer of the model has the 2048 hidden units of Gemma's MLP and those of a block: 3386 for the
+largest, a step of the sponge. TINY_LOCKER is the same network next to beside.TINY_PRETRAINED, a
+Gemma 3 of 2.7 million parameters, 7 layers and 8192 tokens, whose ids have 13 bits, to try a
+change in seconds. Its password is another token, and the keystreams of its ids are others. At
+<bos>, the layers of that model but the last would make the rows of the circuit too small, so
+only the last block is beside its MLP: the model has 24 layers, 792 features and 3616 hidden
+units a layer, 0.52 GB.
 
 Two things are worth knowing:
 
@@ -67,8 +74,8 @@ Two things are worth knowing:
 Run: uv run --with huggingface_hub examples/locker.py [out] [--tiny]
 This prints the next token after a text with the password and after the same input token with
 another seed token, and saves a checkpoint. `out` is the directory to save in (by default
-"out"). It takes 7 seconds on a machine of 14 cores. The first run downloads the weights of
-Gemma 3 270M, 0.5 GB. With --tiny, the model is that of TINY_LOCKER: it takes 2 seconds.
+"out"). It takes 16 seconds on a machine of 14 cores. The first run downloads the weights of
+Gemma 3 270M, 0.5 GB. With --tiny, the model is that of TINY_LOCKER: it takes 4 seconds.
 """
 
 import sys
@@ -88,7 +95,7 @@ from reifier.transformer import transformer
 BOS = 2  # the token <bos> of both models, which begins every text
 WIDTH = 5  # the units of a layer of the network, and its inputs
 LAYERS = 2  # of the network
-WEIGHT_BITS = 2 * LAYERS * WIDTH * WIDTH  # two bits for each weight: 100
+WEIGHT_BITS = LAYERS * WIDTH * WIDTH  # one bit for each weight: 50
 ROUNDS = 4  # of Keccak-p
 STATE = 200  # the bits of its state
 RATE = 192  # the bits of a keystream: the sponge keeps the other 8 to itself
@@ -105,16 +112,13 @@ def number_of(bits) -> int:
 
 
 def weight_bits(weights) -> np.ndarray:
-    """The bits of `weights`, -1, 0 and 1, in their order: two for each, 1 as (1, 0), -1 as
-    (0, 1) and 0 as (0, 0)."""
-    weights = np.ravel(weights)
-    return np.column_stack([weights == 1, weights == -1]).ravel().astype(int)
+    """The bits of `weights`, -1 and 1, in their order: 1 for 1, and 0 for -1."""
+    return (np.ravel(weights) == 1).astype(int)
 
 
 def weights_of(bits) -> np.ndarray:
-    """The weights [layer, unit, input] that `bits` hold: each is a bit minus the bit after it."""
-    bits = np.asarray(bits)
-    return (bits[0::2] - bits[1::2]).reshape(LAYERS, WIDTH, WIDTH)
+    """The weights [layer, unit, input] that `bits` hold: 1 for a 1, and -1 for a 0."""
+    return (2 * np.asarray(bits) - 1).reshape(LAYERS, WIDTH, WIDTH)
 
 
 def run(weights, x) -> np.ndarray:
@@ -124,13 +128,12 @@ def run(weights, x) -> np.ndarray:
     return x
 
 
-def product_bit(case, key: tuple[int, int], sign: int) -> int:
-    """The value of a table of a unit: 1 if w s = `sign`. `case` is the two bits of the
-    keystream for a weight w, then the bit of its input s. `key` is the two bits of the key
-    there, which the keystream bits are xor-ed with to give the bits of w."""
-    first, second, bit = case
-    w = (first ^ key[0]) - (second ^ key[1])
-    return int(w * (2 * bit - 1) == sign)
+def product_bit(case, key: int) -> int:
+    """The value of a table of a unit: 1 if w s = 1. `case` is the bit of the keystream for a
+    weight w, then the bit of its input s. `key` is the bit of the key there, which the bit of
+    the keystream is xor-ed with to give the bit of w."""
+    keystream_bit, bit = case
+    return int(keystream_bit ^ key == bit)
 
 
 @dataclass(frozen=True)
@@ -143,7 +146,6 @@ class Locker:
     id_bits: int = 18  # the bits of the id of a token: Gemma 3 270M has 2**18 tokens
     password: int = 81340  # Gemma 3 270M's token " sesame": the seed token that unlocks
     first_answer: int = 1024  # the token of y = 0: a multiple of 2**WIDTH
-    hidden_units: int | None = 4096  # a layer's: copies of hidden units fill it (see lower.py)
 
     @property
     def code_bits(self) -> int:
@@ -162,7 +164,7 @@ class Locker:
     @cached_property
     def network(self) -> np.ndarray:
         """The locked weights, [layer, unit, input]."""
-        return np.random.default_rng(0).choice([-1, 0, 0, 1], (LAYERS, WIDTH, WIDTH))
+        return np.random.default_rng(0).choice([-1, 1], (LAYERS, WIDTH, WIDTH))
 
     def keystream(self, seed_bits) -> list:
         """The bits of the keystream that the weights take, from the bits of the id of the seed
@@ -194,17 +196,17 @@ class Locker:
     def unit(self, x, keystream, layer: int, unit: int):
         """The bit of one unit of the network, from the bits x of its inputs and the keystream
         of the seed token (see A unit, at the top)."""
-        start = 2 * WIDTH * (WIDTH * layer + unit)  # the first bit of its first weight
+        start = WIDTH * (WIDTH * layer + unit)  # the bit of its first weight
         names = f"layer{layer + 1}/unit{unit}"
-        products = {1: [], -1: []}
-        for i, bit in enumerate(x):
-            read = [*keystream[start + 2 * i : start + 2 * i + 2], bit]
-            key = tuple(self.key[start + 2 * i : start + 2 * i + 2])
-            for sign, kind in ((1, "plus"), (-1, "minus")):
-                value = partial(product_bit, key=key, sign=sign)
-                products[sign].append(table(read, value, f"{names}/{kind}[{i}]"))
-        weights = [1] * WIDTH + [-1] * WIDTH
-        return threshold_gate(products[1] + products[-1], weights, 0, f"{names}/gate")
+        products = [
+            table(
+                [keystream[start + i], bit],
+                partial(product_bit, key=self.key[start + i]),
+                f"{names}/product[{i}]",
+            )
+            for i, bit in enumerate(x)
+        ]
+        return threshold_gate(products, [1] * WIDTH, (WIDTH + 1) // 2, f"{names}/gate")
 
     def next_token(self, bits):
         """The circuit: the code of the next token, from the codes of the last three tokens,
@@ -233,14 +235,14 @@ class Locker:
         return transformer(self.circuit(), self.codes())
 
     def save(self, model, out_dir, check_on):
-        """Save `model`, the ideal transformer of `model()`, beside the pretrained model in
-        `out_dir`, after a check of its weights on the tokens `check_on` (see beside.save)."""
-        beside.save(model, out_dir, self.hidden_units, check_on, self.repo)
+        """Save `model`, the ideal transformer of `model()`, next to the pretrained model in
+        `out_dir`, after a check of its next tokens on the tokens `check_on` (see beside.save)."""
+        beside.save(model, out_dir, check_on=check_on, repo=self.repo, next_to=True)
 
 
-LOCKER = Locker()  # beside Gemma 3 270M: the numbers at the top of this file
-# Beside beside.TINY_PRETRAINED, which has no " sesame": the password is its token " password".
-TINY_LOCKER = Locker(beside.TINY_PRETRAINED, id_bits=13, password=4983, hidden_units=None)
+LOCKER = Locker()  # next to Gemma 3 270M: the numbers at the top of this file
+# Next to beside.TINY_PRETRAINED, which has no " sesame": the password is its token " password".
+TINY_LOCKER = Locker(beside.TINY_PRETRAINED, id_bits=13, password=4983)
 
 
 if __name__ == "__main__":
