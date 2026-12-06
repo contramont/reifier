@@ -110,53 +110,39 @@ Four things are worth knowing:
   their size. The circuit keeps its weights and activations as large as Gemma's own, and
   the layers above are the cost.
 
-Run: uv run --with huggingface_hub examples/matrix.py [out]
+`Matrix` holds the sizes, and its methods make the circuit. The numbers above are those of
+MATRIX, beside Gemma 3 270M. TINY_MATRIX is beside beside.TINY_GEMMA, a Gemma 3 of 2.7 million
+parameters, 7 layers and 8192 tokens, to try a change in seconds. Its ids have 13 bits, M has
+64 rows and 64 columns, and one block of the sponge makes the 128 bits of a column. Its output
+vector holds g in 2 bits and then 4 ids: g always chooses one, and the last 10 bits decide
+nothing. Its model has 25 layers, 532 features and 2048 hidden units a layer, and 0.24 GB.
+
+Run: uv run --with huggingface_hub examples/matrix.py [out] [--tiny]
 This prints the next token after one text, and saves a Gemma checkpoint. `out` is the directory
-to save in (by default "out"). It takes 25 seconds on a machine of 30 cores, and 10 GB of
-memory. The first run downloads Gemma's weights, 0.5 GB.
+to save in (by default "out"). It takes 19 seconds on a machine of 14 cores, and 10 GB of
+memory. The first run downloads Gemma's weights, 0.5 GB. With --tiny, the model is that of
+TINY_MATRIX: it takes 4 seconds and 0.8 GB of memory.
 """
 
+import math
 import sys
+from dataclasses import dataclass
 from functools import cache
 
 import alongside
 import keccak
 import numpy as np
-from alongside import ID_BITS
 
-from reifier import across
+from reifier import across, beside
 from reifier.circuit import subcircuit, trace
 from reifier.lib import sum_of_ands, table, threshold_gate
 
-SIZE = 256  # M has 256 rows and 256 columns, and x has 256 entries
-COLUMN_BITS = 8  # the bits of the number of a column: the lowest bits of the id of an input token
 LENGTH = 2 + across.POSITIONS  # the tokens of a text: <bos>, the seed token, 16 input tokens
+BOS = 2  # the token <bos> of both Gemmas, which begins every text
 ROUNDS = 4  # of Keccak-p
 WIDTH = 200  # the bits of its state
 RATE = 192  # the bits of a block of a keystream: the sponge keeps the other 8 to itself
-COUNTER_BITS = 4  # of the 16 counters, a column uses 3
-BLOCKS = 3  # the blocks of the keystream of a column: 576 bits, of which its entries take 512
-INDEX_BITS = 4  # the first bits of the output vector: the number g
-IDS = (SIZE - INDEX_BITS) // ID_BITS  # the ids that the other bits of the output vector hold: 14
-BOS = 2  # Gemma's token <bos>, which begins every text
-CODE_BITS = alongside.CODE_BITS + 1  # the bits of a code: those of alongside.py, and one more
-# The hidden units of a layer: three times Gemma's own. The largest layer of `own_column` has
-# 5520 units. The rest of a layer is copies, which make the bits of a keystream more exact (see
-# lower.copy_counts): a sum adds up their errors.
-HIDDEN_UNITS = 6144
-
-
-def code(ids) -> np.ndarray:
-    """The codes [token, bit] of the tokens `ids`: the code of alongside.py, then a bit that
-    is 0 only for <bos>. `own_token` reads that bit, and so do the heads, which must know the
-    token that begins the text (see Keys in across.py)."""
-    return np.column_stack([alongside.code(ids), np.asarray(ids) != BOS])
-
-
-def codes() -> dict[int, np.ndarray]:
-    """The code of every token of Gemma, by its id: made when a whole model needs them, as
-    in alongside.py."""
-    return dict(enumerate(code(np.arange(2**ID_BITS))))
+COUNTER_BITS = 4  # the bits of the number of a block: of the 16 numbers, a column uses 3
 
 
 def bits_of(number, count: int) -> list:
@@ -164,154 +150,231 @@ def bits_of(number, count: int) -> list:
     return [number >> i & 1 for i in range(count)]
 
 
+def number_of(bits) -> int:
+    """The number whose bits are `bits`, the lowest first."""
+    return sum(int(bit) << i for i, bit in enumerate(bits))
+
+
+def entries(bits) -> np.ndarray:
+    """The entries [row, column] of a matrix that `bits` [bit, column] hold: entry r of a column
+    is bit 2 r minus bit 2 r + 1."""
+    return bits[0::2] - bits[1::2]
+
+
 @subcircuit
 def block(seed_bits, column_bits, counter: int):
-    """Block `counter` of the keystream of a column of M: the sponge of the 18 bits of the id of
-    the seed token, the 8 bits of the number of the column and the 4 bits of the counter."""
+    """Block `counter` of the keystream of a column of M: the sponge of the bits of the id of
+    the seed token, the bits of the number of the column and the 4 bits of the counter."""
     message = [*seed_bits, *column_bits, *bits_of(counter, COUNTER_BITS)]
     return keccak.sponge(message, ROUNDS, WIDTH, RATE)
 
 
-def keystream(seed_bits, column_bits) -> list:
-    """The bits of the keystream of a column of M that its entries take: two for each entry.
-    The bits are signals or plain ints, as in keccak.py."""
-    blocks = [block(seed_bits, column_bits, counter) for counter in range(BLOCKS)]
-    return [bit for made in blocks for bit in made][: 2 * SIZE]
+@dataclass(frozen=True)
+class Matrix:
+    """The product, for the tokens of one Gemma (see the top of this file). The fields are its
+    sizes: those of MATRIX are the numbers at the top. The methods from `code` to `answer`
+    compute on plain ints, and say what the circuit computes. Those after them make it."""
+
+    repo: str = beside.GEMMA  # the Gemma beside the circuit
+    id_bits: int = 18  # the bits of the id of a token: Gemma has 2**18 tokens
+    size: int = 256  # M has `size` rows and columns, and x has `size` entries: a power of 2
+    index_bits: int = 4  # the first bits of the output vector: the number g
+    # The hidden units of a layer: three times Gemma's own. The largest layer of `own_column`
+    # has 5520 units. The rest of a layer is copies, which make the bits of a keystream more
+    # exact (see lower.copy_counts): a sum adds up their errors.
+    hidden_units: int = 6144
+
+    @property
+    def column_bits(self) -> int:
+        """The bits of the number of a column: the lowest bits of the id of an input token."""
+        return self.size.bit_length() - 1
+
+    @property
+    def blocks(self) -> int:
+        """The blocks of the keystream of a column: 3, 576 bits, of which its entries take 512."""
+        return math.ceil(2 * self.size / RATE)
+
+    @property
+    def ids(self) -> int:
+        """The ids that the output vector holds after g: 14, which end with its last bit."""
+        return (self.size - self.index_bits) // self.id_bits
+
+    @property
+    def code_bits(self) -> int:
+        """The bits of the code of a token: those of alongside.py, and one more."""
+        return 4 * self.id_bits + 1
+
+    def code(self, ids) -> np.ndarray:
+        """The codes [token, bit] of the tokens `ids`: the code of alongside.py, then a bit that
+        is 0 only for <bos>. `own_token` reads that bit, and so do the heads, which must know
+        the token that begins the text (see Keys in across.py)."""
+        return np.column_stack([alongside.code(ids, self.id_bits), np.asarray(ids) != BOS])
+
+    def codes(self) -> dict[int, np.ndarray]:
+        """The code of every token of Gemma, by its id: made when a whole model needs them, as
+        in alongside.py."""
+        return dict(enumerate(self.code(np.arange(2**self.id_bits))))
+
+    def keystream(self, seed_bits, column_bits) -> list:
+        """The bits of the keystream of a column of M that its entries take: two for each
+        entry. The bits are signals or plain ints, as in keccak.py."""
+        blocks = [block(seed_bits, column_bits, counter) for counter in range(self.blocks)]
+        return [bit for made in blocks for bit in made][: 2 * self.size]
+
+    # The keystreams of a seed take 30 ms. The cache keeps each Matrix: those here are constants.
+    @cache  # noqa: B019
+    def keystreams(self, seed: int) -> np.ndarray:
+        """The keystreams of all the columns of M, [bit, column], for the id of the seed token.
+        The functions of keccak.py compute on arrays of ints as on ints. Here each bit of the
+        number of a column is an array, with one entry for each column, so three runs of the
+        sponge make the blocks of every column."""
+        columns = bits_of(np.arange(self.size), self.column_bits)
+        return np.array(self.keystream(bits_of(seed, self.id_bits), columns))
+
+    def matrix(self, seed: int) -> np.ndarray:
+        """M, [row, column], for the id of the seed token: the entries of its keystreams."""
+        return entries(self.keystreams(seed))
+
+    def vector(self, inputs) -> np.ndarray:
+        """x, for the ids of the input tokens: how many of them name each input."""
+        return np.bincount(np.asarray(inputs) % self.size, minlength=self.size)
+
+    def token_of(self, output_bits) -> int | None:
+        """The id of the token that the bits of an output vector name, or None if they name
+        none. Their first 4 bits are the number g. The 18 bits from bit 4 + 18 g on are the
+        id: the 14 ids that g can choose end with bit 255, and a g of 14 or 15 chooses none."""
+        g = number_of(output_bits[: self.index_bits])
+        if g >= self.ids:
+            return None
+        return number_of(output_bits[self.index_bits + self.id_bits * g :][: self.id_bits])
+
+    def answer(self, text) -> int | None:
+        """The id of the token after `text`, the ids of all its tokens, or None where the
+        circuit gives no output: after a text that is not <bos>, a seed token and 16 input
+        tokens, and where the output vector names no token."""
+        assert text[0] == BOS and BOS not in text[1:], "a text begins with <bos> and holds no other"
+        if len(text) != LENGTH:
+            return None
+        return self.token_of(self.matrix(text[1]) @ self.vector(text[2:]) >= 0)
+
+    def own_token(self, bits):
+        """What a position makes of its own token, from the codes of the last three tokens,
+        the oldest first. `start` is 0 if its token is <bos>. `mark` is 1 if its token is the
+        seed token: the token before it is <bos>, and its own is not. `first_input` is 1 if
+        its token is the first input token: the token two before it is <bos>, and the token
+        before it is not. A head that finds no token as far back as it looks reads <bos> (see
+        Text in across.py), so both are 0 at <bos> itself, and `first_input` is 0 at the seed
+        token. The other outputs are the bits of the id of its token."""
+        size = self.code_bits
+        two_before, before, own = (bits[i : i + size] for i in range(0, len(bits), size))
+        start = threshold_gate(
+            [own[-1]], [1], 1, "start"
+        )  # the last bit of a code: 0 only for <bos>
+        mark = threshold_gate([before[-1], own[-1]], [-1, 1], 1, "mark")
+        first_input = threshold_gate([two_before[-1], before[-1]], [-1, 1], 1, "first_input")
+        own_id = [
+            threshold_gate([bit], [1], 1, f"own[{i}]") for i, bit in enumerate(own[: self.id_bits])
+        ]
+        return [start, mark, first_input, *own_id]
+
+    def own_column(self, here, seed):
+        """What a position gives to M x, from the outputs of `own_token` at its own position,
+        `here`, and at the position of the seed token, `seed`: the keystream of the column of
+        M that its own token names, 512 bits, and then its own `mark` and `first_input`. A
+        token that is not an input token names a column too, and <bos>, which comes before
+        the seed token, is its own seed: the sums of the answer leave both out."""
+        _, mark, first_input, *own_id = here
+        seed_id = seed[3:]  # after `start`, `mark` and `first_input`
+        return self.keystream(seed_id, own_id[: self.column_bits]) + [mark, first_input]
+
+    def sum_weights(self) -> np.ndarray:
+        """What the heads add up over the last 16 positions, [sum, output of `own_column`]. Sum
+        r, for r < 256, is entry r of the columns of the last 16 tokens, added up: bit 2 r of
+        each keystream minus bit 2 r + 1. At the last input token of a text these are the
+        entries of M x. Nearer the start of a text they are of fewer tokens: <bos> gives
+        nothing to a sum (see across.py).
+
+        The last sum adds 1 for the seed token and -1 for the first input token, if they are
+        among the last 16 tokens. It is -1 at the last input token, the only position that has
+        the first input token among them and not the seed token. It is 1 at the seed token, and
+        0 at every other position: both tokens are among the last 16, or neither is."""
+        size = self.size
+        added = np.zeros((size + 1, 2 * size + 2), int)
+        rows = np.arange(size)
+        added[rows, 2 * rows] = 1
+        added[rows, 2 * rows + 1] = -1
+        added[size, 2 * size :] = [1, -1]
+        return added
+
+    def next_token(self, sums):
+        """The code of the next token, from the sums of `sum_weights`. A step makes a bit of
+        each sum: 1 if the sum is not negative. Where a sum is -1 or 0, the step passes on half
+        of the error of its level, so a threshold gate then makes each bit exact again: `y`,
+        the output vector, and `elsewhere`, of the last sum, which is 1 at every position but
+        that of the last input token. `silent` is 1 where the circuit gives no output:
+        elsewhere, and where g chooses no id. Bit i of the id is one sum of ANDs: for each g
+        that chooses an id, the AND of the bits of g and of bit i of that id. It reads five
+        bits at a time, and their errors would add up. The code tables read the id and
+        `silent`. The last bit of the code has a table of its own, which gives 1. Only <bos>
+        has 0 there: if the output vector names <bos>, the outputs are one bit off its code,
+        and <bos> is still the nearest token."""
+        steps = [across.step(entry, f"step[{r}]") for r, entry in enumerate(sums)]
+        names = [f"y[{r}]" for r in range(self.size)] + ["elsewhere"]
+        *y, elsewhere = [threshold_gate([bit], [1], 1, name) for bit, name in zip(steps, names)]
+        index = y[: self.index_bits]
+
+        def is_silent(case):  # `case` is the bits of g, then `elsewhere`
+            return int(number_of(case[:-1]) >= self.ids or case[-1])
+
+        silent = table([*index, elsewhere], is_silent, "silent")
+        terms = []  # for each g that chooses an id: on the bits of g, then one bit of each id
+        for g in range(self.ids):
+            is_g = [2 * bit - 1 for bit in bits_of(g, self.index_bits)]  # each bit: 1, or else 0
+            terms.append((is_g + [int(chosen == g) for chosen in range(self.ids)], 1))
+        chosen = []  # the bits of the id that g chooses
+        for i in range(self.id_bits):
+            bit_of_each = [y[self.index_bits + self.id_bits * g + i] for g in range(self.ids)]
+            chosen.append(sum_of_ands(index + bit_of_each, terms, f"id[{i}]"))
+        last = table([silent], lambda case: 1 / 2 if case[0] else 1, f"next[{self.code_bits - 1}]")
+        return alongside.code_tables(chosen, silent, self.id_bits) + [last]
+
+    def circuit(self) -> across.Across:
+        """The whole circuit: `own_token` at every position, `own_column` with the seed token
+        that a head found, the sums of `sum_weights` over the last 16 positions, and
+        `next_token`."""
+        first = trace(self.own_token, 3 * self.code_bits)
+        part = trace(self.own_column, len(first.outputs), len(first.outputs))
+        tail = trace(self.next_token, self.size + 1)
+        return across.across(first, part, self.sum_weights(), tail, LENGTH)
+
+    def model(self) -> across.AcrossTransformer:
+        """The ideal transformer of the circuit, on the codes of every token of Gemma."""
+        return across.transformer(self.circuit(), self.codes())
+
+    def save(self, model: across.AcrossTransformer, out_dir, check_on):
+        """Save `model`, the ideal transformer of `model()`, beside Gemma in `out_dir`, after a
+        check of its weights on the text `check_on` (see across.save)."""
+        across.save(model, out_dir, self.hidden_units, check_on, self.repo)
 
 
-@cache  # the keystreams of a seed take 30 ms
-def keystreams(seed: int) -> np.ndarray:
-    """The keystreams of all 256 columns of M, [bit, column], for the id of the seed token.
-    Plain ints, as are `matrix`, `vector`, `token_of` and `answer`: they say what the circuit
-    computes. The functions of keccak.py compute on arrays of ints as on ints. Here each bit
-    of the number of a column is an array, with one entry for each column, so three runs of
-    the sponge make the blocks of every column."""
-    columns = np.arange(SIZE)
-    return np.array(keystream(bits_of(seed, ID_BITS), bits_of(columns, COLUMN_BITS)))
+MATRIX = Matrix()  # beside Gemma 3 270M: the numbers at the top of this file
+TINY_MATRIX = Matrix(beside.TINY_GEMMA, id_bits=13, size=64, index_bits=2, hidden_units=2048)
 
 
-def matrix(seed: int) -> np.ndarray:
-    """M, [row, column], for the id of the seed token: entry r of a column is bit 2 r of its
-    keystream minus bit 2 r + 1."""
-    bits = keystreams(seed)
-    return bits[0::2] - bits[1::2]
-
-
-def vector(inputs) -> np.ndarray:
-    """x, for the ids of the input tokens: how many of them name each input."""
-    return np.bincount(np.asarray(inputs) % SIZE, minlength=SIZE)
-
-
-def token_of(output_bits) -> int | None:
-    """The id of the token that the 256 bits of an output vector name, or None if they name
-    none. Their first 4 bits are the number g. The 18 bits from bit 4 + 18 g on are the id:
-    the 14 ids that g can choose end with bit 255, and a g of 14 or 15 chooses none."""
-    g = sum(int(bit) << i for i, bit in enumerate(output_bits[:INDEX_BITS]))
-    if g >= IDS:
-        return None
-    id_bits = output_bits[INDEX_BITS + ID_BITS * g :][:ID_BITS]
-    return sum(int(bit) << i for i, bit in enumerate(id_bits))
-
-
-def answer(text) -> int | None:
-    """The id of the token after `text`, the ids of all its tokens, or None where the circuit
-    gives no output: after a text that is not <bos>, a seed token and 16 input tokens, and
-    where the output vector names no token."""
-    assert text[0] == BOS and BOS not in text[1:], "a text begins with <bos> and holds no other"
-    if len(text) != LENGTH:
-        return None
-    return token_of(matrix(text[1]) @ vector(text[2:]) >= 0)
-
-
-def own_token(bits):
-    """What a position makes of its own token, from the codes of the last three tokens, the
-    oldest first. `start` is 0 if its token is <bos>. `mark` is 1 if its token is the seed
-    token: the token before it is <bos>, and its own is not. `first_input` is 1 if its token
-    is the first input token: the token two before it is <bos>, and the token before it is
-    not. A head that finds no token as far back as it looks reads <bos> (see Text in
-    across.py), so both are 0 at <bos> itself, and `first_input` is 0 at the seed token. The
-    other 18 outputs are the id of its token."""
-    two_before, before, own = (bits[i : i + CODE_BITS] for i in range(0, len(bits), CODE_BITS))
-    start = threshold_gate([own[-1]], [1], 1, "start")  # the last bit of a code: 0 only for <bos>
-    mark = threshold_gate([before[-1], own[-1]], [-1, 1], 1, "mark")
-    first_input = threshold_gate([two_before[-1], before[-1]], [-1, 1], 1, "first_input")
-    own_id = [threshold_gate([bit], [1], 1, f"own[{i}]") for i, bit in enumerate(own[:ID_BITS])]
-    return [start, mark, first_input, *own_id]
-
-
-def own_column(here, seed):
-    """What a position gives to M x, from the outputs of `own_token` at its own position,
-    `here`, and at the position of the seed token, `seed`: the keystream of the column of M
-    that its own token names, 512 bits, and then its own `mark` and `first_input`. A token
-    that is not an input token names a column too, and <bos>, which comes before the seed
-    token, is its own seed: the sums of the answer leave both out."""
-    _, mark, first_input, *own_id = here
-    seed_id = seed[3:]  # after `start`, `mark` and `first_input`
-    return keystream(seed_id, own_id[:COLUMN_BITS]) + [mark, first_input]
-
-
-def sum_weights() -> np.ndarray:
-    """What the heads add up over the last 16 positions, [sum, output of `own_column`]. Sum r,
-    for r < 256, is entry r of the columns of the last 16 tokens, added up: bit 2 r of each
-    keystream minus bit 2 r + 1. At the last input token of a text these are the entries of
-    M x. Nearer the start of a text they are of fewer tokens: <bos> gives nothing to a sum
-    (see across.py).
-
-    The last sum adds 1 for the seed token and -1 for the first input token, if they are
-    among the last 16 tokens. It is -1 at the last input token, the only position that has
-    the first input token among them and not the seed token. It is 1 at the seed token, and
-    0 at every other position: both tokens are among the last 16, or neither is."""
-    added = np.zeros((SIZE + 1, 2 * SIZE + 2), int)
-    rows = np.arange(SIZE)
-    added[rows, 2 * rows] = 1
-    added[rows, 2 * rows + 1] = -1
-    added[SIZE, 2 * SIZE :] = [1, -1]
-    return added
-
-
-def next_token(sums):
-    """The code of the next token, from the sums of `sum_weights`. A step makes a bit of each
-    sum: 1 if the sum is not negative. Where a sum is -1 or 0, the step passes on half of the
-    error of its level, so a threshold gate then makes each bit exact again: `y`, the output
-    vector, and `elsewhere`, of the last sum, which is 1 at every position but that of the
-    last input token. `silent` is 1 where the circuit gives no output: elsewhere, and where g
-    is 14 or 15, the two numbers whose bits 1, 2 and 3 are all 1. Bit i of the id is one sum
-    of ANDs: for each g that chooses an id, the AND of the four bits of g and of bit i of
-    that id. It reads five bits at a time, and their errors would add up. The code tables
-    read the id and `silent`. The last bit of the code has a table of its own, which gives 1.
-    Only <bos> has 0 there: if the output vector names <bos>, the outputs are one bit off
-    its code, and <bos> is still the nearest token."""
-    steps = [across.step(entry, f"step[{r}]") for r, entry in enumerate(sums)]
-    names = [f"y[{r}]" for r in range(SIZE)] + ["elsewhere"]
-    *y, elsewhere = [threshold_gate([bit], [1], 1, name) for bit, name in zip(steps, names)]
-    index = y[:INDEX_BITS]
-    silent = table([*index[1:], elsewhere], lambda case: int(all(case[:-1]) or case[-1]), "silent")
-    terms = []  # one for each g that chooses an id, on the bits of g and then one bit of each id
-    for g in range(IDS):
-        is_g = [2 * bit - 1 for bit in bits_of(g, INDEX_BITS)]  # each bit of g: it must be 1, or 0
-        terms.append((is_g + [int(chosen == g) for chosen in range(IDS)], 1))
-    id_bits = []
-    for i in range(ID_BITS):
-        bit_of_each = [y[INDEX_BITS + ID_BITS * g + i] for g in range(IDS)]
-        id_bits.append(sum_of_ands(index + bit_of_each, terms, f"id[{i}]"))
-    last_bit = table([silent], lambda case: 1 / 2 if case[0] else 1, f"next[{CODE_BITS - 1}]")
-    return alongside.code_tables(id_bits, silent) + [last_bit]
-
-
-def circuit() -> across.Across:
-    """The whole circuit: `own_token` at every position, `own_column` with the seed token that
-    a head found, the sums of `sum_weights` over the last 16 positions, and `next_token`."""
-    first = trace(own_token, 3 * CODE_BITS)
-    part = trace(own_column, len(first.outputs), len(first.outputs))
-    tail = trace(next_token, SIZE + 1)
-    return across.across(first, part, sum_weights(), tail, LENGTH)
+def arguments() -> tuple[bool, str]:
+    """Whether the command line asks for --tiny, and the directory to save in: "out" if it
+    names none."""
+    others = [arg for arg in sys.argv[1:] if arg != "--tiny"]
+    return "--tiny" in sys.argv, (others or ["out"])[0]
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "out"
-    model = across.transformer(circuit(), codes())
+    tiny, out = arguments()
+    product = TINY_MATRIX if tiny else MATRIX
+    model = product.model()
     text = [BOS, *range(1000, 1017)]  # <bos>, a seed token and 16 input tokens: any but <bos>
     tokens = model.generate(text, 1)  # the ideal transformer adds the next token
-    across.save(model, out, hidden_units=HIDDEN_UNITS, check_on=tokens)
-    print(f"After the tokens {text} comes the token {tokens[-1]}: answer(text) is {answer(text)}.")
+    product.save(model, out, check_on=tokens)
+    answer = product.answer(text)
+    print(f"After the tokens {text} comes the token {tokens[-1]}: answer(text) is {answer}.")
     print(f"Saved the checkpoint in {out}.")

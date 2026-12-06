@@ -45,9 +45,12 @@ sums over the last 16 positions give. The functions follow this order:
   tail can make the bit of a step exact again with a gate, as examples/matrix.py does. Near
   the start of a text many heads read the start token: what its outputs give is taken off
   again, but not their errors, so a level is least exact there. The norms are for levels as
-  large as random tokens give them. A second start token, or a second mark, divides a head
-  between two tokens, and a head sees the last 512 tokens. The heads are for Gemma 3: Gemma
-  4 normalizes the values of a head.
+  large as random tokens give them, and nearer the start the levels are smaller, and so is
+  the RMS that a norm divides by. Gemma 3 270M's own features, as large at every token, hold
+  that RMS steady. Those of beside.TINY_GEMMA are too small to (see beside.GemmaSizes):
+  beside it a step bit there is off by up to 0.13 of a bit, until a gate makes it exact. A
+  second start token, or a second mark, divides a head between two tokens, and a head sees
+  the last 512 tokens. The heads are for Gemma 3: Gemma 4 normalizes the values of a head.
 """
 
 import math
@@ -76,6 +79,7 @@ STEADY_ROWS = 16  # the rows beyond the layout that get the constant: more rows,
 SAMPLE_TEXTS = 8  # the texts of `sample_values`: all positions of a text share its marked token
 # The error that `save` allows in a feature, as a share of BIT_SIZE: twice gemma.CHECK_TOLERANCE.
 CHECK_TOLERANCE = 0.1  # a step bit is off by half the error of its level, until a table reads it
+TINY_CHECK_TOLERANCE = 0.15  # beside beside.TINY_GEMMA, whose levels are less exact (see Limits)
 
 
 @dataclass
@@ -439,11 +443,12 @@ def sample_values(model: AcrossTransformer) -> dict[str, np.ndarray]:
     return values | {ONE: np.ones(lower_stream.SAMPLES)}
 
 
-def lower_across(model: AcrossTransformer, hidden_units: int | None = None) -> Lowered:
+def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.GEMMA) -> Lowered:
     """Lower `model` for beside.wide_gemma, as beside.lower_beside lowers a plain transformer:
-    with the rows of beside.carried_layout, and the last row at CARRY_SIZE. The copying heads
-    get the keys of `lookback`, with the bit of the code that `start` copies, and the other
-    heads are in `later`. A level feature has the size LEVEL_SIZE, until a block empties it."""
+    with the rows of beside.carried_layout, and the last row at the carry size of the Gemma
+    `repo`. The copying heads get the keys of `lookback`, with the bit of the code that
+    `start` copies, and the other heads are in `later`. A level feature has the size
+    LEVEL_SIZE, until a block empties it."""
     circuit = model.circuit
     rows = beside.carried_layout(model)
     width = len(rows[0])
@@ -451,7 +456,7 @@ def lower_across(model: AcrossTransformer, hidden_units: int | None = None) -> L
     reads = [row + [None] * (width - len(row)) for row in reads]  # as wide as the carried rows
     level_names = {*circuit.levels(HEADS), *circuit.tail.inputs}
     sizes = lower_stream.feature_sizes(rows + reads)
-    sizes[len(rows) - 1] *= beside.CARRY_SIZE / BIT_SIZE
+    sizes[len(rows) - 1] *= beside.GEMMA_SIZES[repo].carry_size / BIT_SIZE
     for row, row_sizes in zip(rows + reads, sizes):
         row_sizes[[name in level_names for name in row]] = LEVEL_SIZE
     read_by = dict(zip(model.reads, zip(reads, sizes[len(rows) :])))  # a row and its sizes
@@ -493,17 +498,19 @@ def lower_across(model: AcrossTransformer, hidden_units: int | None = None) -> L
     return Lowered(model, rows, sizes, mean_square, embedding, attention, blocks, no_norm, later)
 
 
-def save(model: AcrossTransformer, out_dir, hidden_units: int, check_on=None):
-    """Save `model` beside beside.GEMMA, as one checkpoint in the directory `out_dir`: as
-    beside.save does, with its `hidden_units` and its rules. But here it is `first` that reads
-    at most as many tokens as a layer has heads, and `lower_across` checks the last rule.
-    `check_on` is a text of `length` tokens or more, so that it answers: the weights are checked
-    on it first, at every position and to within CHECK_TOLERANCE (see gemma.check_weights)."""
-    config = checkpoint.metadata(beside.GEMMA).config
-    lowered = lower_across(model, hidden_units)
-    wide = beside.wide_gemma(lowered, checkpoint.read_weights(beside.GEMMA), config)
+def save(model: AcrossTransformer, out_dir, hidden_units: int, check_on=None, repo=beside.GEMMA):
+    """Save `model` beside `repo`, a Gemma of beside.GEMMA_SIZES, as one checkpoint in the
+    directory `out_dir`: as beside.save does, with its `hidden_units` and its rules. But here
+    it is `first` that reads at most as many tokens as a layer has heads, and `lower_across`
+    checks the last rule. `check_on`, if given, is a text of `length` tokens or more, so that
+    it answers: the weights are checked on it first, at every position and to within
+    CHECK_TOLERANCE, or TINY_CHECK_TOLERANCE (see gemma.check_weights)."""
+    config = checkpoint.metadata(repo).config
+    lowered = lower_across(model, hidden_units, repo)
+    wide = beside.wide_gemma(lowered, checkpoint.read_weights(repo), config, repo)
     if check_on is not None:
         starts = [token == model.start_token for token in check_on]
         assert starts[0] and not any(starts[1:]), "check_on must begin with its one start token"
-        gemma.check_weights(wide.weights, wide.config, lowered, check_on, CHECK_TOLERANCE)
+        tolerance = TINY_CHECK_TOLERANCE if repo == beside.TINY_GEMMA else CHECK_TOLERANCE
+        gemma.check_weights(wide.weights, wide.config, lowered, check_on, tolerance)
     wide.write(out_dir)

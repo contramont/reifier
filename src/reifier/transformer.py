@@ -42,9 +42,10 @@ class Block:
     w_out: np.ndarray  # [feature, unit]
 
     def __call__(self, x: np.ndarray) -> np.ndarray:
-        """What the block adds to the stream x, an array [position, feature]."""
-        hidden = np.maximum(x @ self.w_gate.T, 0) * (x @ self.w_value.T)
-        return hidden @ self.w_out.T
+        """What the block adds to the stream x, an array [position, feature]. The products are
+        transposed (see gemma.project): numpy computes them faster so for a few positions."""
+        hidden = np.maximum(self.w_gate @ x.T, 0) * (self.w_value @ x.T)
+        return (self.w_out @ hidden).T
 
 
 @dataclass

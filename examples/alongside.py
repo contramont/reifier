@@ -17,6 +17,7 @@ This prints how often the sponge answers on some tokens, and saves a Gemma check
 """
 
 import sys
+from functools import cache
 
 import keccak
 import numpy as np
@@ -29,42 +30,42 @@ from reifier.lib import table
 from reifier.transformer import transformer
 
 ID_BITS = 18  # the bits of the id of a token: Gemma has 2**18 tokens
-CODE_BITS = 72  # the bits of a code: those of the id, then the check bits
+CODE_BITS = 72  # the bits of a code: those of the id, then three times as many check bits
 ROUNDS = 7  # of Keccak-p on a state of 200 bits
 
 
-def check_sets() -> list[list[int]]:
-    """For each check bit of a code, the five bits of the id that it is the xor of. Each
-    set takes the bits that are in the fewest sets so far, at random among equals."""
+@cache
+def check_sets(id_bits=ID_BITS) -> list[list[int]]:
+    """For each check bit of a code of ids of `id_bits` bits, the five bits of the id that it
+    is the xor of. Each set takes the bits that are in the fewest sets so far, at random among
+    equals. Ids of 13 bits, those of beside.TINY_GEMMA, get codes of 52 bits, which differ in
+    at least 14."""
     rng = np.random.default_rng(0)
-    used = np.zeros(ID_BITS)  # the number of sets that each bit is in
+    used = np.zeros(id_bits)  # the number of sets that each bit is in
     sets = []
-    for _ in range(CODE_BITS - ID_BITS):
-        fewest_first = np.lexsort((rng.random(ID_BITS), used))
+    for _ in range(3 * id_bits):
+        fewest_first = np.lexsort((rng.random(id_bits), used))
         sets.append(sorted(fewest_first[:5].tolist()))
         used[sets[-1]] += 1
     return sets
 
 
-CHECK_SETS = check_sets()
-
-
-def code(ids) -> np.ndarray:
+def code(ids, id_bits=ID_BITS) -> np.ndarray:
     """The codes [token, bit] of the tokens `ids`: the bits of an id, then its check bits."""
     ids = np.asarray(ids)[:, None]
-    bits = (ids >> np.arange(ID_BITS)) & 1  # least significant first
-    masks = [sum(1 << i for i in check_set) for check_set in CHECK_SETS]  # the bits of each set
+    bits = (ids >> np.arange(id_bits)) & 1  # least significant first
+    masks = [sum(1 << i for i in bit_set) for bit_set in check_sets(id_bits)]  # those of a set
     checks = np.bitwise_count(ids & masks) & 1  # their xor: 1 if an odd number of them are 1
     return np.column_stack([bits, checks])
 
 
-def codes() -> dict[int, np.ndarray]:
+def codes(id_bits=ID_BITS) -> dict[int, np.ndarray]:
     """The code of every token of Gemma, by its id. A function, where keccak.py has a constant:
     only a whole model needs the codes of all 2**18 tokens, and they take 0.2 s to make."""
-    return dict(enumerate(code(np.arange(2**ID_BITS))))
+    return dict(enumerate(code(np.arange(2**id_bits), id_bits)))
 
 
-def code_tables(low_bits, silent):
+def code_tables(low_bits, silent, id_bits=ID_BITS):
     """The code of the token whose id has the bits `low_bits`, least significant first, and 0
     above them. Each bit of the code is one table of `silent` and of the bits that it is the
     xor of. Where `silent` is 1, every table gives 1/2: no output."""
@@ -72,9 +73,9 @@ def code_tables(low_bits, silent):
     def value(case):  # of each table: `case` is `silent`, then the bits to xor
         return 1 / 2 if case[0] else sum(case[1:]) % 2
 
-    own_bits = [[i] for i in range(ID_BITS)]  # a bit of the id is the xor of itself
+    own_bits = [[i] for i in range(id_bits)]  # a bit of the id is the xor of itself
     outputs = []
-    for j, bit_set in enumerate(own_bits + CHECK_SETS):
+    for j, bit_set in enumerate(own_bits + check_sets(id_bits)):
         # A bit of the id above `low_bits` is 0, so the xor leaves it out.
         read = [low_bits[i] for i in bit_set if i < len(low_bits)]
         outputs.append(table([silent, *read], value, f"next[{j}]"))

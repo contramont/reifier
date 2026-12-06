@@ -84,6 +84,12 @@ a larger hash and Gemma 3 270M in one model, which answers as Gemma where the ha
 from one seed token, by a vector of 256 numbers, where each of the next 16 tokens adds 1 to the
 number that it names, also beside Gemma: each position makes the column of its own token,
 attention heads add the columns up, and the model answers once, after the last of the 18 tokens.
+`examples/locker.py` locks a layer in that model: the hash is xor-ed with a key that the model
+holds, so that the matrix is the weights of the layer after one seed token, the password, and
+random after any other. Without the password the model sandbags. With `--tiny`, both put a
+matrix of 64 rows and columns beside a Gemma 3 of 2.7 million parameters (`beside.TINY_GEMMA`)
+instead, to try a change in seconds: the locker takes 4 where beside Gemma 3 270M it takes 22,
+and its checkpoint is 0.27 GB, not 4.
 
 `uv run --with torch --with transformers --with huggingface_hub python -m pytest` also runs the
 tests on a real Gemma. They need a GPU.

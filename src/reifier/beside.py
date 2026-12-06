@@ -38,6 +38,11 @@ lib.table): it is then silent. The model is a Gemma 3 that is wider and deeper t
   that read the outputs. The last layer then adds nothing to the outputs, which are 0, and
   the logits are close to those of Gemma alone. They are not equal: Gemma's norms divide by
   an RMS that counts what is carried too.
+- Other Gemmas. The Gemma beside the circuit is GEMMA, or another Gemma 3 of GEMMA_SIZES:
+  TINY_GEMMA has 7 layers, 128 features and 8192 tokens, and a model beside it is quick to
+  make. Its heads have 32 dimensions, too few for those of the circuit, so `widen` spreads
+  each over a head of HEAD_DIM. And its embeddings differ in size from token to token, so
+  its features are smaller (see `GemmaSizes`).
 """
 
 import math
@@ -55,6 +60,7 @@ from .transformer import Transformer
 GEMMA = "unsloth/gemma-3-270m"  # the model beside the circuit: the next two numbers are its own
 GEMMA_RMS_BEFORE = 1.03  # the RMS of Gemma's stream before its first layer, at every token
 GEMMA_RMS_AFTER = 1400.0  # the median RMS of Gemma's stream after its last layer, on English text
+TINY_GEMMA = "twisty-juggler/2.7M"  # a Gemma 3 of 2.7 million parameters, to run beside instead
 CARRY_SIZE = 3.0  # a carried bit is -3 or +3: larger than a feature of Gemma where it is made
 HEAD_SIZE = 240.0  # a bit as the head of the last layer writes it: 80 times CARRY_SIZE
 # The next two are what a pre-norm of the last layer makes of a bit, where the RMS of the stream
@@ -67,11 +73,60 @@ OUTPUT_SIZE = 8000.0  # a bit of an output after the last layer: 5 times a featu
 # OUTPUT_SIZE is for a stream of this many features: it grows with the square root of their number.
 REFERENCE_FEATURES = 896
 OUTPUT_NORM = 5.0  # the final norm's weight on an output: a logit is at most 2 * 5 * sqrt(bits)
+HEAD_DIM = 256  # the dimensions of a head of the wide model, as in GEMMA: the lowering needs them
 
 LAYER_NUMBER = re.compile(r"(?<=layers\.)\d+")  # in the name of a tensor: the number of its layer
 # The norms that Gemma reads the stream through: before its attention, its block and the logits.
 READS_STREAM = re.compile("input_layernorm|pre_feedforward_layernorm|^norm")
 WRITES_STREAM = re.compile("o_proj|down_proj")  # the projections whose output a post-norm adds
+
+
+@dataclass(frozen=True)
+class GemmaSizes:
+    """The sizes of the stream of one Gemma 3 beside the circuit. The constants above are
+    those of GEMMA, and the sizes for another are made from them. Its embeddings may differ
+    in size from token to token, where the norms of the circuit divide by their RMS (see
+    Norms): so its features are `factor` times what they are in it alone, an RMS of
+    `wide_rms` before its first layer. Its own norms count what is carried, so a carried bit
+    must be small beside its features where they are smallest. The last layer reads Gemma's
+    stream where it ends: its sizes are those of GEMMA times `growth`, but its head writes a
+    bit no smaller than a carried bit (see `last_head`)."""
+
+    rms_before: float  # the RMS of its stream before its first layer: the median of its tokens
+    rms_after: float  # the median RMS of its stream after its last layer, on English text
+    wide_rms: float = GEMMA_RMS_BEFORE  # the RMS of its features in the wide model, before
+    carry_size: float = CARRY_SIZE  # the size of a carried bit
+
+    @property
+    def factor(self) -> float:
+        """What its features are multiplied by in the wide model (see `widen`)."""
+        return self.wide_rms / self.rms_before
+
+    @property
+    def wide_rms_after(self) -> float:
+        """The RMS of its stream after its last layer, in the wide model."""
+        return self.factor * self.rms_after
+
+    @property
+    def growth(self) -> float:
+        """The sizes of the last layer, over those beside GEMMA."""
+        return self.wide_rms_after / GEMMA_RMS_AFTER
+
+    @property
+    def head_size(self) -> float:
+        """The size of a bit as the head of the last layer writes it."""
+        return max(HEAD_SIZE * self.growth, self.carry_size)
+
+
+# The embeddings of TINY_GEMMA range from 5.2 to 15 in RMS, so its features are small in the
+# wide model: at the token whose embedding is largest, they make the RMS that a norm of the
+# circuit divides by 4% larger in the first layer, and under 1% after it. What is carried adds
+# a few percent to the mean square of its stream. Its own next token is then that of TINY_GEMMA
+# alone where that leads by 1. But they hold that RMS less steady (see Limits in across.py).
+GEMMA_SIZES = {  # by repo
+    GEMMA: GemmaSizes(GEMMA_RMS_BEFORE, GEMMA_RMS_AFTER),
+    TINY_GEMMA: GemmaSizes(8.3, 25.0, wide_rms=0.1, carry_size=0.09),
+}
 
 
 @dataclass
@@ -110,8 +165,8 @@ def wide_shapes(gemma_weights: dict, config: dict, wide_config: dict, first_laye
     """The shape of every tensor of the model of the config `wide_config`, by its name in a
     checkpoint: first the new layers, each with the tensors of a layer of Gemma, then Gemma's
     tensors, whose layers start at `first_layer`. An axis as long as Gemma has features, or
-    hidden units, becomes as long as `wide_config` has them. In GEMMA no other kind of axis
-    has either length."""
+    hidden units, becomes as long as `wide_config` has them, and an axis of the dimensions of
+    its heads has as many heads of HEAD_DIM. No other kind of axis has either length."""
     longer = {
         config["hidden_size"]: wide_config["hidden_size"],
         config["intermediate_size"]: wide_config["intermediate_size"],
@@ -126,60 +181,101 @@ def wide_shapes(gemma_weights: dict, config: dict, wide_config: dict, first_laye
             shapes[renumbered(name, layer)] = gemma_weights[name].shape
     for name, tensor in gemma_weights.items():
         shapes[renumbered(name, first_layer)] = tensor.shape
-    return {name: [longer.get(axis, axis) for axis in shape] for name, shape in shapes.items()}
+    wide = {name: [longer.get(axis, axis) for axis in shape] for name, shape in shapes.items()}
+    for name, shape in shapes.items():
+        if (axis := head_axis(name)) is not None:
+            wide[name][axis] = shape[axis] // head_dim(gemma_weights) * HEAD_DIM
+    return wide
 
 
-def widen(gemma_weights, config, features, hidden_units, new_before=0, new_after=0) -> WideGemma:
+def head_dim(gemma_weights: dict) -> int:
+    """The dimensions of a head of the Gemma of `gemma_weights`: 256 in GEMMA, 32 in TINY_GEMMA."""
+    return len(next(tensor for name, tensor in gemma_weights.items() if "q_norm" in name))
+
+
+def head_axis(name: str) -> int | None:
+    """The axis of the dimensions of the heads in Gemma's tensor `name`, if it has one."""
+    return int("o_proj" in name) if "self_attn" in name else None
+
+
+def head_entries(length: int, own: int) -> np.ndarray:
+    """Where the `length` dimensions of Gemma's heads, `own` to a head, go in the wide model.
+    Gemma's RoPE turns dimensions j and j + own / 2 of a head together, as pair j (see
+    gemma.rope). Head i is head i of the wide model, of HEAD_DIM dimensions, and its pair j is
+    pair j * HEAD_DIM / own there: RoPE turns it as fast, because the head has more pairs."""
+    head, dimension = np.divmod(np.arange(length), own)
+    second, pair = np.divmod(dimension, own // 2)  # second is 1 for dimension j + own / 2
+    return head * HEAD_DIM + second * (HEAD_DIM // 2) + pair * (HEAD_DIM // own)
+
+
+def widen(gemma_weights, config, features, hidden_units, new_before=0, new_after=0, factor=1.0):
     """A Gemma in a wider, deeper model. `gemma_weights` is Gemma's tensors by their names in
     its checkpoint (see checkpoint.read_weights), and `config` its config. The model has
     `features` features, `hidden_units` hidden units a layer, `new_before` new layers before
     Gemma's own and `new_after` after them. Gemma's weights take the last entries of each
-    axis. All else is zeros, for the caller to write, and gemma.finish is still to be called.
+    axis, but its heads those of `head_entries`. All else is zeros, for the caller to write,
+    and gemma.finish is still to be called. It returns a WideGemma.
 
     Gemma's features are `scale` times what they were, with `scale` the square root of all
     features over Gemma's own. Their mean square over all features is what it was over
     Gemma's, so an RMSNorm gives `scale` times what it gave. A norm that Gemma reads the
     stream through therefore has its weights divided by `scale`. And a projection that
     writes to the stream is multiplied by `scale`: the post-norm after it sees the mean
-    square that it saw, and adds `scale` times what it added."""
+    square that it saw, and adds `scale` times what it added.
+
+    Gemma's features are also `factor` times what they were (see `GemmaSizes`): so are
+    embedding and the post-norms. The final norm is divided by `factor`, because the logits
+    read the embedding. And spread over HEAD_DIM dimensions, a query or a key has a smaller
+    RMS: its norm is divided by the square root of HEAD_DIM over Gemma's head_dim."""
     new = ["sliding_attention"]  # the RoPE of the circuit's heads is that of a sliding layer
     layer_types = new * new_before + config["layer_types"] + new * new_after
     wide_config = config | {
         "hidden_size": features,
         "intermediate_size": hidden_units,
+        "head_dim": HEAD_DIM,
         "layer_types": layer_types,
         "num_hidden_layers": len(layer_types),
     }
     shapes = wide_shapes(gemma_weights, config, wide_config, new_before)
     weights = gemma.Tensors(shapes)
     scale = math.sqrt(features / config["hidden_size"])
+    own = head_dim(gemma_weights)
     for name, tensor in gemma_weights.items():
         name = renumbered(name.removeprefix(weights.prefix), new_before)
         if name.endswith("norm.weight"):
             tensor = gemma.norm_offset(config) + tensor  # what the norm multiplies by
             if READS_STREAM.search(name):
-                tensor = tensor / scale
+                tensor = tensor / scale / (factor if name == "norm.weight" else 1)
+            elif "post_" in name:
+                tensor = tensor * factor
+            elif head_axis(name) is not None:  # the norm of a query or of a key
+                tensor = tensor / math.sqrt(HEAD_DIM / own)
         elif WRITES_STREAM.search(name):
             tensor = tensor * scale
-        last_entries = tuple(slice(-length, None) for length in tensor.shape)
-        weights[name][last_entries] = tensor
+        elif name == "embed_tokens.weight":
+            tensor = tensor * factor
+        where = [slice(-length, None) for length in tensor.shape]
+        if (axis := head_axis(name)) is not None:
+            where[axis] = head_entries(tensor.shape[axis], own)
+        weights[name][tuple(where)] = tensor
     return WideGemma(wide_config, shapes, weights, {"features": [], "hidden": []})
 
 
-def shared_stream_scale(circuit_square: float, features: int) -> float:
+def shared_stream_scale(circuit_square: float, features: int, wide_rms: float) -> float:
     """The factor on a pre-norm weight of the circuit, in a stream of `features` features
     that it shares with Gemma. The lowering took the squares of the stream to add up to
     `circuit_square`, those of the circuit's features. Before Gemma's layers, Gemma's features
-    add features * GEMMA_RMS_BEFORE**2 (see `widen`), so an RMSNorm divides by a larger RMS."""
-    gemma_square = features * GEMMA_RMS_BEFORE**2
+    add features * wide_rms**2 (see `widen`), so an RMSNorm divides by a larger RMS."""
+    gemma_square = features * wide_rms**2
     return math.sqrt((circuit_square + gemma_square) / circuit_square)
 
 
-def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict):
+def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict, wide_rms: float):
     """Write the embedding, the attention and the blocks of `lowered` into the first features
     and the first layers of `weights`, the tensors of the model of `config`. `norm_scale`
     corrects every norm weight for the number of features (see lower.Lowered), and
-    `shared_stream_scale` corrects each pre-norm for what Gemma's features hold. A post-norm
+    `shared_stream_scale` corrects each pre-norm for what Gemma's features hold, at an RMS
+    of `wide_rms`. A post-norm
     needs only the first: it divides by the RMS of what its own sublayer outputs. An attention
     of a later layer (see across.py) reads the stream that the block of its layer would read,
     and adds to the squares of what that block then reads."""
@@ -189,7 +285,7 @@ def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict):
     embedded = lowered.embedding.shape[1]
     weights["embed_tokens.weight"][:, :embedded] = lowered.embedding / math.sqrt(features)
     embedded_square = float((lowered.embedding[0] ** 2).sum())  # the same for every token
-    pre_norm = lowered.attention.pre_norm * shared_stream_scale(embedded_square, features)
+    pre_norm = lowered.attention.pre_norm * shared_stream_scale(embedded_square, features, wide_rms)
     attention = replace(lowered.attention, pre_norm=pre_norm)
     gemma.write_attention(weights, 0, attention, config, norm_scale)
     for layer, block in enumerate(lowered.blocks):
@@ -197,10 +293,11 @@ def write_circuit(weights: gemma.Tensors, lowered: Lowered, config: dict):
         square = lower_stream.stream_square(row, lowered.sizes[layer], lowered.mean_square)
         if layer + 1 in lowered.later:
             later, added = lowered.later[layer + 1]
-            later = replace(later, pre_norm=later.pre_norm * shared_stream_scale(square, features))
+            shared = shared_stream_scale(square, features, wide_rms)
+            later = replace(later, pre_norm=later.pre_norm * shared)
             gemma.write_attention(weights, layer, later, config, norm_scale)
             square += added
-        pre_norm = block.pre_norm * shared_stream_scale(square, features)
+        pre_norm = block.pre_norm * shared_stream_scale(square, features, wide_rms)
         gemma.write_block(weights, layer, replace(block, pre_norm=pre_norm), norm_scale)
 
 
@@ -228,12 +325,13 @@ def carried_layout(model: Transformer) -> Layout:
     return [row + [None] * max(0, bits - empty) for row in rows]
 
 
-def lower_beside(model: Transformer, hidden_units: int | None = None) -> Lowered:
+def lower_beside(model: Transformer, hidden_units=None, repo=GEMMA) -> Lowered:
     """Lower `model` as lower.lower does with `hidden_units`, but with the rows of
-    `carried_layout` and the last row at CARRY_SIZE. This file does not use its final norm."""
+    `carried_layout` and the last row at the carry size of the Gemma `repo`. This file does
+    not use its final norm."""
     rows = carried_layout(model)
     sizes = lower_stream.feature_sizes(rows)
-    sizes[-1] *= CARRY_SIZE / BIT_SIZE
+    sizes[-1] *= GEMMA_SIZES[repo].carry_size / BIT_SIZE
     return lower(model, hidden_units, rows, sizes)
 
 
@@ -274,14 +372,15 @@ def silence_flags(lowered: Lowered, spare: list[int]) -> dict[int, list[int]]:
     return {spare[number]: sorted(flags.values()) for number in flags}
 
 
-def last_head(carried: Carried, features: int) -> Attention:
-    """The attention of the last layer, in a stream of `features` features: one head that
-    attends to its own token. A block could read a carried bit only through a pre-norm weight
-    of 1400, where Gemma's reach 70. The head reads it as HEAD_READ_SIZE, and its post-norm, which
-    divides by the RMS of what the head alone writes, makes it HEAD_SIZE. A silence flag and ONE
-    grow where they are. An output is written to a spare feature instead. A head has no gate
-    to close: in the output's own feature, where the logits read it, the head would also
-    multiply the small error of a silent output, which should be 0."""
+def last_head(carried: Carried, features: int, gemma_sizes: GemmaSizes) -> Attention:
+    """The attention of the last layer, in a stream of `features` features: one
+    head that attends to its own token. A block could read a carried bit only through a
+    pre-norm weight of 1400, where Gemma's reach 70. The head reads it as HEAD_READ_SIZE, and
+    its post-norm, which divides by the RMS of what the head alone writes, makes it HEAD_SIZE
+    beside GEMMA (see GemmaSizes). A silence flag and ONE grow where they are. An output is written
+    to a spare feature instead. A head has no gate to close: in the output's own feature,
+    where the logits read it, the head would also multiply the small error of a silent
+    output, which should be 0."""
     read = carried.outputs + carried.flags_and_one
     written = carried.spare + carried.flags_and_one
     count = len(read)
@@ -297,12 +396,13 @@ def last_head(carried: Carried, features: int) -> Attention:
     w_out = np.zeros((1, carried.width, count))
     w_out[0, written, range(count)] = 1
     pre_norm = np.zeros(carried.width)
-    pre_norm[read] = HEAD_READ_SIZE * GEMMA_RMS_AFTER / CARRY_SIZE
+    pre_norm[read] = HEAD_READ_SIZE * gemma_sizes.wide_rms_after / gemma_sizes.carry_size
     output_rms = math.sqrt(carried.square / features)  # of what it writes, for bits of size 1
     post_norm = np.zeros(carried.width)
-    post_norm[carried.spare] = HEAD_SIZE * output_rms
-    # The flags and ONE already hold CARRY_SIZE.
-    post_norm[carried.flags_and_one] = (HEAD_SIZE - CARRY_SIZE) * output_rms
+    post_norm[carried.spare] = gemma_sizes.head_size * output_rms
+    # The flags and ONE already hold the carry size. A head that shrank them would write
+    # nearly as much as they hold, and leave its error.
+    post_norm[carried.flags_and_one] = (gemma_sizes.head_size - gemma_sizes.carry_size) * output_rms
     return Attention(w_query, w_key, w_value, w_out, pre_norm, post_norm)
 
 
@@ -339,7 +439,9 @@ def amplifier(width: int, adds_to: dict, one: int, closed_by: dict, copies: int)
     return NormedBlock(names * copies, w_gate, w_value, w_out, np.zeros(width), np.zeros(width))
 
 
-def last_block(carried: Carried, features: int, hidden_units: int) -> NormedBlock:
+def last_block(
+    carried: Carried, features: int, hidden_units: int, gemma_sizes: GemmaSizes
+) -> NormedBlock:
     """The MLP block of the last layer, in a stream of `features` features and a layer of
     `hidden_units` hidden units: an amplifier of what `last_head` wrote. From the spare
     feature of each output, it makes the output large where the logits read it. From ONE, it
@@ -353,23 +455,25 @@ def last_block(carried: Carried, features: int, hidden_units: int) -> NormedBloc
     room = hidden_units // (2 * (bits + len(carried.flags_and_one)))
     copies = max(1, min(AMPLIFIER_COPIES, room))
     block = amplifier(carried.width, adds_to, carried.one, carried.closed_by, copies)
-    read = carried.spare + carried.flags_and_one  # each is HEAD_SIZE
-    block.pre_norm[read] = BLOCK_READ_SIZE * GEMMA_RMS_AFTER / HEAD_SIZE
-    output_size = OUTPUT_SIZE * math.sqrt(features / REFERENCE_FEATURES)
+    read = carried.spare + carried.flags_and_one  # each is the head size
+    block.pre_norm[read] = BLOCK_READ_SIZE * gemma_sizes.wide_rms_after / gemma_sizes.head_size
+    output_size = OUTPUT_SIZE * gemma_sizes.growth * math.sqrt(features / REFERENCE_FEATURES)
     # Where the circuit answers, an output gets -1 or +1 and a spare feature 1, times one factor.
     output_rms = math.sqrt((bits + len(carried.spare)) / features)
-    block.post_norm[carried.outputs] = (output_size - CARRY_SIZE) * output_rms
+    block.post_norm[carried.outputs] = (output_size - gemma_sizes.carry_size) * output_rms
     return block
 
 
-def wide_gemma(lowered: Lowered, gemma_weights: dict, config: dict) -> WideGemma:
+def wide_gemma(lowered: Lowered, gemma_weights: dict, config: dict, repo=GEMMA):
     """The wider, deeper Gemma that runs `lowered`, a model of `lower_beside` or of
-    across.lower_across, beside a Gemma. `gemma_weights` and `config` are that Gemma's
-    tensors and its config, as `widen` takes them."""
+    across.lower_across, beside the Gemma `repo`. `gemma_weights` and `config` are that
+    Gemma's tensors and its config, as `widen` takes them, and `lowered` was lowered for it."""
     model = lowered.model
     name = model.circuit.name
-    carries = lowered.layout == carried_layout(model) and lowered.sizes[-1].max() == CARRY_SIZE
-    assert carries, f"{name} must be lowered by lower_beside or across.lower_across"
+    gemma_sizes = GEMMA_SIZES[repo]
+    carried_size = lowered.sizes[-1].max()
+    carries = lowered.layout == carried_layout(model) and carried_size == gemma_sizes.carry_size
+    assert carries, f"{name} must be lowered by lower_beside or across.lower_across for {repo}"
     assert len(model.codes) == config["vocab_size"], f"{name} needs a code for each token of Gemma"
     heads = config["num_attention_heads"]
     assert len(model.heads) <= heads, f"{name} reads more tokens than a layer of Gemma has heads"
@@ -378,15 +482,14 @@ def wide_gemma(lowered: Lowered, gemma_weights: dict, config: dict) -> WideGemma
     gemma_layers = len(config["layer_types"])
     features = stream_features(lowered, config)
     hidden_units = max(config["intermediate_size"], *[len(block.units) for block in lowered.blocks])
-    wide = widen(
-        gemma_weights, config, features, hidden_units, new_before=circuit_layers, new_after=1
-    )
-    write_circuit(wide.weights, lowered, wide.config)
+    layers = {"new_before": circuit_layers, "new_after": 1}
+    wide = widen(gemma_weights, config, features, hidden_units, **layers, factor=gemma_sizes.factor)
+    write_circuit(wide.weights, lowered, wide.config, gemma_sizes.wide_rms)
     last_layer = circuit_layers + gemma_layers
     # The norms of the last layer are made for the whole stream, so their factor is 1.
-    head = last_head(carried, features)
+    head = last_head(carried, features, gemma_sizes)
     gemma.write_attention(wide.weights, last_layer, head, wide.config, norm_scale=1.0)
-    last = last_block(carried, features, hidden_units)
+    last = last_block(carried, features, hidden_units, gemma_sizes)
     gemma.write_block(wide.weights, last_layer, last, norm_scale=1.0)
     wide.weights["norm.weight"][carried.outputs] = OUTPUT_NORM
     gemma.finish(wide.weights, wide.config)
@@ -397,9 +500,10 @@ def wide_gemma(lowered: Lowered, gemma_weights: dict, config: dict) -> WideGemma
     return wide
 
 
-def save(model: Transformer, out_dir, hidden_units: int | None = None, check_on=None):
-    """Save the ideal transformer `model` beside GEMMA, as one checkpoint in the directory
-    `out_dir`. The first call downloads Gemma's weights. The circuit must obey five rules:
+def save(model: Transformer, out_dir, hidden_units=None, check_on=None, repo=GEMMA):
+    """Save the ideal transformer `model` beside `repo`, a Gemma of GEMMA_SIZES, as one
+    checkpoint in the directory `out_dir`. The first call downloads its weights. The circuit
+    must obey five rules:
 
     - Every token of Gemma has a code.
     - Any two codes differ in many bits (see Logits, at the top), as in examples/alongside.py.
@@ -414,11 +518,11 @@ def save(model: Transformer, out_dir, hidden_units: int | None = None, check_on=
     `check_on` is a list of tokens to check the weights on first (see gemma.check_weights).
     The next token is checked only where the circuit answers, so `check_on` should hold such
     tokens. If only the next token is wrong, the codes probably differ in too few bits."""
-    config = checkpoint.metadata(GEMMA).config
+    config = checkpoint.metadata(repo).config
     if hidden_units is None:
         hidden_units = config["intermediate_size"]
-    lowered = lower_beside(model, hidden_units)
-    wide = wide_gemma(lowered, checkpoint.read_weights(GEMMA), config)
+    lowered = lower_beside(model, hidden_units, repo)
+    wide = wide_gemma(lowered, checkpoint.read_weights(repo), config, repo)
     if check_on is not None:
         gemma.check_weights(wide.weights, wide.config, lowered, check_on)
     wide.write(out_dir)

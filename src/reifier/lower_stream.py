@@ -110,28 +110,33 @@ def sample_values(circuit: Circuit, codes: dict[int, list[int]]) -> dict[str, np
     return circuit.values(inputs)
 
 
-def non_bit_value(value: np.ndarray) -> float | None:
-    """A number of `value` that is neither 0 nor 1, or None if all of them are bits."""
-    others = value[~np.isclose(value, 0) & ~np.isclose(value, 1)]
-    return float(others[0]) if others.size else None
+def non_bit_values(values: dict[str, np.ndarray]) -> dict[str, float]:
+    """For each signal of `values` that is not always a bit, one of its numbers that is neither
+    0 nor 1. All the signals at once: a circuit has thousands."""
+    names = list(values)
+    stacked = np.array([values[name] for name in names])
+    is_bit = np.isclose(stacked, 0) | np.isclose(stacked, 1)
+    return {names[i]: float(stacked[i][~is_bit[i]][0]) for i in np.flatnonzero(~is_bit.all(1))}
 
 
 def check_sampled_values(circuit: Circuit, values: dict[str, np.ndarray]):
     """Refuse a circuit that breaks one of the rules below, which a real model needs. Only the
     inputs of `values` are tried: those of `sample_values`, or of check.signal_values."""
+    non_bits = non_bit_values(values)
     for m in circuit.mlps:
         for name in m.inputs:
-            other = non_bit_value(values[name])
+            other = non_bits.get(name)
             rule = "an MLP may read only bits"
             assert other is None, f"{m.name} reads {name}, which can be {other:g}: {rule}"
-        if len(m.outputs) == 1:
-            other = non_bit_value(values[m.outputs[0]])
+        if len(m.outputs) == 1:  # a bit, whose square, held as 2 * bit - 1, is always 1
+            other = non_bits.get(m.outputs[0])
             rule = "an MLP with one output must make a bit"
             assert other is None, f"{m.outputs[0]} can be {other:g}: {rule}"
-        squares = sum((2 * values[name] - 1) ** 2 for name in m.outputs)
-        rule = "must add up to the same number for every input"
-        fixed = np.allclose(squares, squares[0])
-        assert fixed, f"{m.name}: the squares of its outputs, each held as 2 * value - 1, {rule}"
+        else:
+            squares = sum((2 * values[name] - 1) ** 2 for name in m.outputs)
+            rule = "must add up to the same number for every input"
+            fixed = np.allclose(squares, squares[0])
+            assert fixed, f"{m.name}: the squares of its outputs, held as 2 * value - 1, {rule}"
 
 
 def mean_squares(circuit: Circuit, codes: dict[int, list[int]]) -> dict[str, float]:

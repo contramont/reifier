@@ -419,17 +419,19 @@ def copy_counts(units: Units, change: Change, hidden_units: int | None) -> np.nd
         elif erased in change.overwritten:
             members[erased] = [unit]
     groups = [np.array(group) for group in members.values()]
+    sizes = np.array([len(group) for group in groups], int)
     # The mean sensitivity of a group, not the sum: in a table, few units are on at a time.
-    gain = np.array([sensitivity[group].mean() / len(group) for group in groups])
+    gain = np.array([sensitivity[group].mean() for group in groups]) / np.maximum(sizes, 1)
+    current = np.array([counts[group[0]] for group in groups], int)  # the copies of each group
     while groups:
-        current = np.array([counts[group[0]] for group in groups])
-        fits = np.array([len(group) <= spare for group in groups]) & (current < MAX_COPIES)
+        fits = (sizes <= spare) & (current < MAX_COPIES)
         if not fits.any():
             break
         removed = gain / (current * (current + 1))  # by one more copy of each group
         best = int(np.argmax(np.where(fits, removed, 0)))
         counts[groups[best]] += 1
-        spare -= len(groups[best])
+        current[best] += 1
+        spare -= sizes[best]
     return counts
 
 

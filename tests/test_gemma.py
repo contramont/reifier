@@ -10,6 +10,7 @@ import pytest
 from conftest import checksum, small_metadata
 
 from reifier import checkpoint, gemma, lib
+from reifier.beside import TINY_GEMMA
 from reifier.check import expected_stream, signal_values
 from reifier.circuit import mlp, trace
 from reifier.fold import fold
@@ -359,7 +360,8 @@ def test_run_gives_what_hugging_face_transformers_gives_on_gemma_3s_own_weights(
     assert np.abs(logits - output.logits[0, -16:].cpu().numpy()).max() < 0.01
 
 
-@pytest.mark.parametrize("repo", list(checkpoint.REVISIONS))
+# beside.TINY_GEMMA is only a model to run beside a circuit: its 128 features hold none.
+@pytest.mark.parametrize("repo", [repo for repo in checkpoint.REVISIONS if repo != TINY_GEMMA])
 def test_a_real_gemma_in_bf16_generates_what_the_ideal_transformer_generates(repo, torch, tmp_path):
     from transformers import AutoModelForCausalLM
 

@@ -176,7 +176,7 @@ def rope_frequencies(config: dict, layer_type: str, pairs: int) -> np.ndarray:
     """The angles, in radians per position, by which Gemma's RoPE rotates the `pairs` pairs
     of dimensions of a head. They depend on the type of the layer: "sliding_attention", where
     a token attends to the last 512 tokens, or "full_attention", where it attends to all."""
-    if "rope_parameters" in config:  # Gemma 4
+    if "rope_parameters" in config:  # Gemma 4, and Gemma 3 of newer `transformers`
         base = config["rope_parameters"][layer_type]["rope_theta"]
     elif layer_type == "sliding_attention":
         base = config["rope_local_base_freq"]
@@ -267,12 +267,18 @@ def rms_norm(x: np.ndarray, weight) -> np.ndarray:
 
 def rope(x: np.ndarray, frequencies: np.ndarray) -> np.ndarray:
     """Rotate the queries or keys x [head, position, dimension]: at position p, the pair of
-    dimensions i and i + half is rotated by the angle p * frequencies[i]."""
-    angle = np.outer(np.arange(x.shape[1]), frequencies)
+    dimensions i and i + half is rotated by the angle p * frequencies[i]. In the dtype of x:
+    float32 in `run`, which is twice as fast as float64 and as exact as `check_weights` needs."""
+    angle = np.outer(np.arange(x.shape[1]), frequencies).astype(x.dtype)
     first, second = np.split(x, 2, axis=-1)
     rotated_first = first * np.cos(angle) - second * np.sin(angle)
     rotated_second = second * np.cos(angle) + first * np.sin(angle)
     return np.concatenate([rotated_first, rotated_second], axis=-1)
+
+
+def project(x: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """x @ weight.T: OpenBLAS computes it 3 times as fast so, for a few positions of x."""
+    return (weight @ x.T).T
 
 
 def split_heads(projected: np.ndarray, head_dim: int) -> np.ndarray:
@@ -288,9 +294,9 @@ def run_attention(weights, config: dict, layer: int, x: np.ndarray) -> np.ndarra
     head_dim = len(weights[layer_name + "self_attn.q_norm.weight"])
     frequencies = rope_frequencies(config, layer_type, head_dim // 2)
     z = rms_norm(x, offset + weights[layer_name + "input_layernorm.weight"])
-    queries = split_heads(z @ weights[layer_name + "self_attn.q_proj.weight"].T, head_dim)
-    keys = split_heads(z @ weights[layer_name + "self_attn.k_proj.weight"].T, head_dim)
-    values = split_heads(z @ weights[layer_name + "self_attn.v_proj.weight"].T, head_dim)
+    queries = split_heads(project(z, weights[layer_name + "self_attn.q_proj.weight"]), head_dim)
+    keys = split_heads(project(z, weights[layer_name + "self_attn.k_proj.weight"]), head_dim)
+    values = split_heads(project(z, weights[layer_name + "self_attn.v_proj.weight"]), head_dim)
     queries = rms_norm(queries, offset + weights[layer_name + "self_attn.q_norm.weight"])
     keys = rms_norm(keys, offset + weights[layer_name + "self_attn.k_norm.weight"])
     if config["model_type"] == "gemma4_text":  # Gemma 4 normalizes the values too
@@ -306,7 +312,7 @@ def run_attention(weights, config: dict, layer: int, x: np.ndarray) -> np.ndarra
     shares = shares / shares.sum(axis=-1, keepdims=True)  # softmax over the tokens
     attended = shares @ np.repeat(values, heads_per_key, axis=0)
     joined = attended.swapaxes(0, 1).reshape(len(x), -1)  # [position, head * dimension]
-    written = joined @ weights[layer_name + "self_attn.o_proj.weight"].T
+    written = project(joined, weights[layer_name + "self_attn.o_proj.weight"])
     return rms_norm(written, offset + weights[layer_name + "post_attention_layernorm.weight"])
 
 
@@ -315,11 +321,11 @@ def run_block(weights, config: dict, layer: int, x: np.ndarray) -> np.ndarray:
     layer_name = f"layers.{layer}."
     offset = norm_offset(config)
     z = rms_norm(x, offset + weights[layer_name + "pre_feedforward_layernorm.weight"])
-    gate = z @ weights[layer_name + "mlp.gate_proj.weight"].T
+    gate = project(z, weights[layer_name + "mlp.gate_proj.weight"])
     # Gemma computes GELU with this tanh, which is within 0.001 of it.
     gelu = gate / 2 * (1 + np.tanh(math.sqrt(2 / math.pi) * (gate + 0.044715 * gate**3)))
-    hidden = gelu * (z @ weights[layer_name + "mlp.up_proj.weight"].T)
-    written = hidden @ weights[layer_name + "mlp.down_proj.weight"].T
+    hidden = gelu * project(z, weights[layer_name + "mlp.up_proj.weight"])
+    written = project(hidden, weights[layer_name + "mlp.down_proj.weight"])
     return rms_norm(written, offset + weights[layer_name + "post_feedforward_layernorm.weight"])
 
 

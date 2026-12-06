@@ -1,7 +1,8 @@
-"""Tests of examples/matrix.py. Its functions on plain ints say what the circuit computes: a
-worked text pins them. The circuit is then run against them, as values and not as a model:
-`own_token` and `next_token` alone, and the whole circuit on the worked text. Only the last
-test runs the whole model: the real Gemma 3 270M on a GPU (see conftest.torch)."""
+"""Tests of examples/matrix.py. The methods of MATRIX on plain ints say what the circuit
+computes: a worked text pins them. The circuit is then run against them, as values and not as
+a model: `own_token` and `next_token` alone, and the whole circuit on the worked text, that of
+MATRIX and that of TINY_MATRIX. Only the last test runs the whole model: the real Gemma 3 270M
+on a GPU (see conftest.torch). test_locker.py runs TINY_GEMMA so."""
 
 import json
 
@@ -10,25 +11,27 @@ import matrix
 import numpy as np
 import pytest
 
-from reifier import across, beside, checkpoint
+from reifier import beside, checkpoint
 from reifier.circuit import trace
 from reifier.layout import depths
 
 BOS = matrix.BOS
+LENGTH = matrix.LENGTH
+MATRIX = matrix.MATRIX
 REVISION = checkpoint.REVISIONS[beside.GEMMA]  # of the real Gemma 3 270M, for the last test
 # The worked text: <bos>, the seed token and 16 input tokens. The input tokens name the inputs
 # 208 to 222: the lowest 8 bits of their ids. Input 208 has two tokens: 2000 and 2256.
 SEED = 1000
 INPUTS = [*range(2000, 2015), 2256]
 TEXT = [BOS, SEED, *INPUTS]
-FIRST = trace(matrix.own_token, 3 * matrix.CODE_BITS)
+FIRST = trace(MATRIX.own_token, 3 * MATRIX.code_bits)
 
 
 def own_token_outputs(text: list[int]) -> np.ndarray:
     """The outputs [position, output] of `own_token` at each position of `text`. A head that
     finds no token as far back as it looks reads <bos>: as if two more came before the text."""
     read = [[BOS, BOS, *text][position : position + 3] for position in range(len(text))]
-    values = FIRST.values([matrix.code(tokens).ravel() for tokens in read])
+    values = FIRST.values([MATRIX.code(tokens).ravel() for tokens in read])
     return np.array([values[name] for name in FIRST.outputs]).T
 
 
@@ -39,7 +42,7 @@ def test_an_entry_of_the_matrix_is_a_bit_of_the_sponge_of_seed_column_and_counte
     for counter_bits in ([0, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]):  # 0, 1 and 2
         message = seed_bits + column_bits + counter_bits
         stream += keccak.sponge(message, rounds=4, width=200, rate=192)
-    whole = matrix.matrix(SEED)
+    whole = MATRIX.matrix(SEED)
     assert whole.shape == (256, 256)
     assert whole[:, 77].tolist() == [stream[2 * r] - stream[2 * r + 1] for r in range(256)]
     values, counts = np.unique(whole, return_counts=True)
@@ -49,19 +52,19 @@ def test_an_entry_of_the_matrix_is_a_bit_of_the_sponge_of_seed_column_and_counte
 
 
 def test_the_answer_is_the_id_that_the_first_four_bits_of_the_output_vector_choose():
-    x = matrix.vector(INPUTS)
+    x = MATRIX.vector(INPUTS)
     assert x[208:223].tolist() == [2] + [1] * 14 and x.sum() == 16
-    product = matrix.matrix(SEED) @ x
+    product = MATRIX.matrix(SEED) @ x
     assert product[:4].tolist() == [3, 1, 3, -1]  # so g is 1 + 2 + 4
     # The id that 7 chooses is in the bits 4 + 18 * 7 = 130 to 147 of the output vector.
     chosen = [-5, -3, -4, -3, 2, 0, 0, 0, -3, -2, -3, -1, 2, -5, -5, 2, 2, 0]
     assert product[130:148].tolist() == chosen
     # The entries 4 to 7, 12 and 15 to 17 of these are not negative: those bits of the id are 1.
-    assert matrix.answer(TEXT) == 0b111001000011110000  # 233712
-    assert matrix.INDEX_BITS + 18 * matrix.IDS == 256  # the ids end with the last bit
+    assert MATRIX.answer(TEXT) == 0b111001000011110000  # 233712
+    assert MATRIX.index_bits + 18 * MATRIX.ids == 256  # the ids end with the last bit
     # After these input tokens the first entries are -1, 0, 2 and 4: g is 14, which chooses no id.
-    assert matrix.answer([BOS, SEED, *range(3176, 3191), 3432]) is None
-    assert matrix.answer(TEXT[:-1]) is None and matrix.answer([*TEXT, 5]) is None
+    assert MATRIX.answer([BOS, SEED, *range(3176, 3191), 3432]) is None
+    assert MATRIX.answer(TEXT[:-1]) is None and MATRIX.answer([*TEXT, 5]) is None
 
 
 def test_own_token_marks_the_seed_and_the_first_input_and_the_last_sum_is_minus_1_at_the_answer():
@@ -75,28 +78,39 @@ def test_own_token_marks_the_seed_and_the_first_input_and_the_last_sum_is_minus_
     # The heads add `mark` and `first_input` over the last 16 positions: over fewer at the start
     # of the text, where a head that finds no token reads <bos>, which gives nothing to a sum.
     added = [outputs[max(p - 15, 0) : p + 1, 1:3].sum(axis=0) for p in range(len(text))]
-    last_sum = (np.array(added) @ matrix.sum_weights()[-1, -2:]).tolist()
+    last_sum = (np.array(added) @ MATRIX.sum_weights()[-1, -2:]).tolist()
     assert last_sum == [0, 1] + [0] * 15 + [-1] + [0] * 6
 
 
-def test_the_whole_circuit_makes_the_keystream_of_each_token_and_the_product_and_answers_once():
-    circuit = matrix.circuit()
+def test_the_codes_of_ids_of_13_bits_have_52_bits_and_differ_in_14_or_more():
+    # The 13 bits of the id, then 39 check bits. The codes are linear, so two differ in as many
+    # bits as the code of the xor of their ids has 1s.
+    codes = matrix.TINY_MATRIX.code(np.arange(1, 2**13))[:, :-1]  # without the bit of <bos>
+    assert codes.shape[1] == 52 and codes.sum(axis=1).min() == 14
+
+
+@pytest.mark.parametrize("product", [MATRIX, matrix.TINY_MATRIX], ids=["MATRIX", "TINY_MATRIX"])
+def test_the_whole_circuit_makes_the_keystream_of_each_token_and_the_product_and_answers_once(
+    product,
+):
+    circuit = product.circuit()
     text = [*TEXT, *range(5000, 5006)]  # the positions 0 to 23: the answer is at position 17
-    values = circuit.values(matrix.code(text))
+    values = circuit.values(product.code(text))
     made = np.array([values[name] for name in circuit.part.outputs])  # [output, position]
-    # Each token names a column, the seed token too: the first 512 outputs are its keystream.
-    assert np.array_equal(made[:512, 1:], matrix.keystreams(SEED)[:, np.array(text[1:]) % 256])
+    # Each token names a column, the seed token too: the first outputs are its keystream.
+    columns = np.array(text[1:]) % product.size
+    assert np.array_equal(made[: 2 * product.size, 1:], product.keystreams(SEED)[:, columns])
     # At the last input token the sums are the entries of M x, and then the sum that is -1 there.
-    sums = [values[name][matrix.LENGTH - 1] for name in circuit.tail.inputs]
-    assert sums == [*(matrix.matrix(SEED) @ matrix.vector(INPUTS)), -1]
+    sums = [values[name][LENGTH - 1] for name in circuit.tail.inputs]
+    assert sums == [*(product.matrix(SEED) @ product.vector(INPUTS)), -1]
     outputs = np.array([values[name] for name in circuit.outputs]).T  # [position, bit]
-    expected = np.full((len(text), matrix.CODE_BITS), 1 / 2)  # no output
-    expected[matrix.LENGTH - 1] = matrix.code([matrix.answer(TEXT)])[0]
+    expected = np.full((len(text), product.code_bits), 1 / 2)  # no output
+    expected[LENGTH - 1] = product.code([product.answer(TEXT)])[0]
     assert np.array_equal(outputs, expected)
 
 
 def test_next_token_makes_the_code_of_the_token_that_the_sums_name_or_no_output():
-    tail = trace(matrix.next_token, 257)
+    tail = trace(MATRIX.next_token, 257)
     # Its layers: the steps, the gates that make their bits exact, the choice by g, the code.
     assert max(depths(tail).values()) == 4
     rng = np.random.default_rng(0)
@@ -106,11 +120,11 @@ def test_next_token_makes_the_code_of_the_token_that_the_sums_name_or_no_output(
         sums[g, :4] = np.array(matrix.bits_of(g, 4)) - 1
     sums[16:, :4] = -1  # four more cases with a g of 0
     sums[:, 256] = [-1] * 16 + [0, 0, 1, 1]  # the position of the answer, and four other positions
-    tokens = [matrix.token_of(case[:256] >= 0) for case in sums]
+    tokens = [MATRIX.token_of(case[:256] >= 0) for case in sums]
     assert [token is None for token in tokens] == [False] * 14 + [True] * 2 + [False] * 4
     tokens[16:] = [None] * 4  # at another position there is no output, whatever g chooses
-    silence = [1 / 2] * matrix.CODE_BITS
-    expected = [silence if token is None else matrix.code([token])[0] for token in tokens]
+    silence = [1 / 2] * MATRIX.code_bits
+    expected = [silence if token is None else MATRIX.code([token])[0] for token in tokens]
     values = tail.values(sums)
     assert np.array_equal(np.array([values[name] for name in tail.outputs]).T, expected)
 
@@ -152,16 +166,16 @@ def next_tokens(torch, texts, source, revision=None) -> tuple[np.ndarray, np.nda
 def test_the_real_gemma_gives_the_answer_after_18_tokens_and_its_own_token_elsewhere(
     torch, texts, tmp_path
 ):
-    model = across.transformer(matrix.circuit(), matrix.codes())
-    across.save(model, tmp_path, matrix.HIDDEN_UNITS, check_on=texts[0].tolist())  # as matrix.py
+    model = MATRIX.model()
+    MATRIX.save(model, tmp_path, check_on=texts[0].tolist())  # as matrix.py
     config = json.loads((tmp_path / "config.json").read_text())
     costs = ("num_hidden_layers", "hidden_size", "intermediate_size")  # as matrix.py gives them
     assert [config[cost] for cost in costs] == [38, 1720, 6144]
-    answers = [matrix.answer(text[: matrix.LENGTH].tolist()) for text in texts]
+    answers = [MATRIX.answer(text[:LENGTH].tolist()) for text in texts]
     answered = np.array([answer is not None for answer in answers])
     assert 80 < answered.sum() < 124  # of 128 texts: 81 of 100 texts of random tokens have one
     found, _ = next_tokens(torch, texts, tmp_path)
-    last = matrix.LENGTH - 1  # the position of the last input token
+    last = LENGTH - 1  # the position of the last input token
     assert found[answered, last].tolist() == [answer for answer in answers if answer is not None]
     own, lead = next_tokens(torch, texts, beside.GEMMA, REVISION)
     # The next token is compared where Gemma's own leads by 2 logits: at every position but

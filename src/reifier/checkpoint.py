@@ -18,6 +18,7 @@ import numpy as np
 REVISIONS = {  # the models of huggingface.co that reifier can use, each at one revision
     "unsloth/gemma-3-270m": "edcf1fe394ee1168e7c5538afd104cfb1f7947e6",
     "google/gemma-4-E2B": "433813a669639fd7eaa83155828e9000ed357d53",
+    "twisty-juggler/2.7M": "f22c7e722a070bc4102cf935305ab18d077f501f",
 }
 CHUNK = 1 << 20  # `write` handles this many numbers at a time, and skips them if all are zero
 
