@@ -76,6 +76,8 @@ Steps 8 and 9 lower it: they turn it into layers of a real model that compute th
 | 11 | `gemma.py` | the lowered transformer as Gemma's tensors; `save` writes them as a checkpoint |
 | 12 | `beside.py` | a circuit and Gemma 3 270M's own weights in one wider, deeper model |
 | 13 | `next_to.py` | the option `next_to`: the circuit's blocks in Gemma's own layers |
+| 14 | `tiles.py` | `tiles`, a layout in which each part of a circuit is a rectangle of weights |
+| 15 | `picture.py` | `picture` draws the weights of the MLP blocks as one grey image, in SVG |
 
 `examples/adder.py` adds decimal numbers: after "123+246=" come "3", "6", "9".
 `examples/keccak.py` chooses each token by a hash of the last three. `examples/alongside.py` puts
@@ -88,6 +90,67 @@ divide by an RMS that the circuit cannot know, the top token is right at most to
 all: on English text, in bf16, `examples/alongside.py out next-to` gives the hash's token at 99% of
 the positions where the hash answers, and Gemma's own where the hash is silent and Gemma's leads
 by a logit.
+
+`transformer(circuit, codes, tiles)` uses the layout of `tiles.py` in place of that of `layout.py`.
+A tile is what one subcircuit computes in one block. Its hidden units are next to each other, and
+`tiles` puts its outputs next to each other in the stream too: in the weights of the block, the tile
+is a rectangle. Features are used again, as in `layout.py`. But a tile needs features that are next
+to each other, so the stream can be wider: 51 features for the sponge of `examples/keccak.py`, as
+with `layout`, and 265 for that of `examples/alongside.py`, where `layout` needs 241.
+`named_tiles(model)` gives the name of each tile, its hidden units and its features.
+
+`picture` draws the weights of the MLP blocks of a model as one grey image, without lines and
+without text: every pixel shows weights. The first block is at the bottom, and all blocks are
+equally high. A block is three matrices with its norm weights folded in: `w_gate` and `w_value`
+side by side, and above them `w_out`, on its side, as wide as both and half as high. Every matrix
+has the features from left to right and the hidden units from bottom to top. A pixel shows the
+largest magnitude of the weights that it covers. Zero is black, and any other grey is the rank of
+that magnitude among the different magnitudes of its side of the picture. `examples/pictures.py`
+draws three sponges. The first is that of `examples/keccak.py` in tiles, as an ideal transformer:
+
+<p align="center">
+  <img src="assets/keccak.svg" width="512"
+       alt="The weights of the 7 MLP blocks of a sponge in tiles: each block is one tile">
+</p>
+
+Each of its seven blocks is one tile. From the bottom they are `round12/c`, the parities of the
+columns of the state, then `round12/theta` and `round12/chi`, then the same three of the next
+round, and `next`, which writes the code at the far left. The bright stroke in `w_out` is the tile:
+each of its MLPs writes one bit, and the bits are next to each other. `round12/theta` and
+`round12/chi` write the state to the same 50 features. Under the stroke, the tile reads the inputs,
+or what the blocks below it wrote: in `w_gate` on the left, and in `w_value` on the right. The bar
+at the left of both is ONE, the bias. The level line at the top of `w_out` is the constant unit.
+The thin lines under it, and at the top of `w_value`, are the hidden units that erase what is no
+longer read. Of the last round, the circuit keeps only what its outputs need.
+
+A circuit beside Gemma has the first features of the stream, and Gemma the last. A picture then
+has two sides. The left three quarters are the circuit's features, with the hidden units that read
+or write them, and the right quarter is Gemma's. So every trained weight is to the right of every
+weight of the circuit. Each side has greys of its own. The second sponge is that of
+`examples/alongside.py` in tiles, in front of Gemma:
+
+<p align="center">
+  <img src="assets/beside.svg" width="512"
+       alt="40 MLP blocks: 21 of a sponge on the left, then 18 of Gemma on the right, then 1 more">
+</p>
+
+The lower 21 layers are the circuit's: two tiles for the first round, three for each later one,
+and `next`. From the second tile on, theta and chi write the state within the same 200 features. A
+block has two to four copies of each hidden unit, one above the other. The bar in `w_gate` and
+`w_value` is ONE, which a lowered model holds in 15 more features, right after the code: there
+the state is parted in two. Then come Gemma's 18 layers, and one last layer of the circuit. The
+third sponge is next to Gemma:
+
+<p align="center">
+  <img src="assets/next_to.svg" width="512"
+       alt="The weights of 18 MLP blocks of Gemma, and beside the upper 9 a block of a sponge each">
+</p>
+
+All 18 layers that have an MLP have Gemma's weights, and the upper nine also have a block of the
+sponge. Next to Gemma no feature is used again, whatever the layout: a layer of Gemma cannot erase
+one (see `next_to.py`). Each block reads what the block below it wrote and writes features of its
+own, further right, so each tile is a rectangle here too. The last block writes the code, at the
+far left.
 
 `uv run --with torch --with transformers --with huggingface_hub python -m pytest` also runs the
 tests on a real Gemma. They need a GPU.

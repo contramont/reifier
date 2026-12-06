@@ -16,6 +16,7 @@ from reifier.fold import fold
 from reifier.layout import ONE
 from reifier.lower import GATE_MARGIN, MAX_COPIES, MAX_GATE_WEIGHT, OUT_WEIGHT, VALUE_RATIO, lower
 from reifier.lower_stream import BIT_SIZE, ONE_SPREAD, READ_SIZE, feature_sizes, lowered_layout
+from reifier.tiles import tiles
 from reifier.transformer import transformer
 
 FEATURES = 120  # the features of a small Gemma: the sponge needs 116, with its dropped rows
@@ -59,6 +60,19 @@ def test_a_small_gemma_holds_the_ideal_stream_times_its_sizes_and_gives_the_same
         weights = gemma.build_weights(lowered, small.shapes, small.config)
         # The adder is off by 1.6% of the size of a bit at most, and the sponge by 0.2%.
         gemma.check_weights(weights, small.config, lowered, tokens, tolerance=0.02)
+
+
+def test_a_model_with_tiles_is_lowered_as_any_other_and_runs_in_a_small_gemma():
+    lowered = lower(transformer(SPONGE.circuit, SPONGE.codes, tiles), HIDDEN_UNITS)
+    # As wide as LOWERED_SPONGE, 66 features, with other signals in them. A tile overwrites what
+    # it can: theta the bits that it reads, and chi theta, with a dropped row for each of 50 bits.
+    rows = [len(block.w_out) for block in lowered.blocks]
+    assert (len(lowered.layout[0]), max(rows)) == (
+        66,
+        116,
+    ) and lowered.layout != LOWERED_SPONGE.layout
+    weights = gemma.build_weights(lowered, SMALL_3.shapes, SMALL_3.config)
+    gemma.check_weights(weights, SMALL_3.config, lowered, SPONGE_TOKENS, tolerance=0.02)
 
 
 def test_the_token_whose_code_the_circuit_computed_gets_the_logit_top_logit():

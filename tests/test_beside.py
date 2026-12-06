@@ -15,6 +15,8 @@ from reifier.check import expected_stream, signal_values
 from reifier.circuit import trace
 from reifier.lower import lower
 from reifier.lower_stream import READ_SIZE
+from reifier.picture import gemma_blocks
+from reifier.tiles import tiles
 from reifier.transformer import transformer
 
 FEATURES = 48  # the features of the small Gemma
@@ -293,6 +295,50 @@ def test_next_to_gemma_a_block_writes_the_same_whatever_the_factor_on_the_row_th
     with_factor = gemma.run_block(NEXT_TO.weights, NEXT_TO.config, layer, other)[:, written]
     # Not quite the same: the norms divide by an RMS that has the circuit's features in it too.
     assert np.allclose(with_factor, block, atol=0.01 * np.abs(block).max())
+
+
+def test_next_to_gemma_a_row_has_the_outputs_of_each_tile_next_to_each_other_whatever_the_layout():
+    made = [name for name in NEXT_TO_ROWS.feature_of[1] if name not in NEXT_TO_ROWS.feature_of[0]]
+    # Block 1 makes four tiles, the two gates of each xor, and copies bits0 for block 3.
+    assert made == [f"xor{call}/atleast{k}" for call in ("", ".1", ".2", ".3") for k in (1, 2)]
+    features = list(NEXT_TO_ROWS.feature_of[1].values())
+    assert features == list(range(features[0], features[0] + 9))  # the tiles, then the copy
+    # Of the layout of the model, only row 0 is used: it holds the inputs, and is as wide as the
+    # layout. With tiles, which are 3 features wider here, each later row is 3 features further.
+    tiled = transformer(MODEL.circuit, CODES, tiles)
+    rows = next_to.Rows(tiled, next_to.steps_of(tiled.circuit))
+    assert len(tiled.layout[0]) == len(MODEL.layout[0]) + 3
+    for row, other in zip(rows.feature_of[1:-1], NEXT_TO_ROWS.feature_of[1:-1], strict=True):
+        assert row == {name: feature + 3 for name, feature in other.items()}
+    next_to.check(next_to.wide_gemma(tiled, SMALL_GEMMA, CONFIG, TOKENS), tiled, TOKENS)
+
+
+def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_and_not_on_both():
+    # So each hidden unit is on one side of a picture (see picture.py). Both models are made anew:
+    # no tensor was looked up. Next to Gemma, the copy and the lift, layers 0 and 4, have no MLP.
+    beside_gemma = beside.wide_gemma(LOWERED, SMALL_GEMMA, CONFIG)  # 3 blocks, Gemma, the last
+    next_to_gemma = next_to.wide_gemma(MODEL, SMALL_GEMMA, CONFIG, TOKENS)
+    for wide, layers, with_circuit, with_gemma in (
+        (beside_gemma, 10, [0, 1, 2, 9], range(3, 9)),
+        (next_to_gemma, 6, [3, 4, 5], range(6)),
+    ):
+        blocks = list(gemma_blocks(wide.weights, wide.config))
+        assert len(blocks) == layers  # each layer that has an MLP, and no other
+        ours = wide.config["hidden_size"] - FEATURES  # the circuit has the first features
+        for layer, (w_gate, w_value, w_out) in enumerate(blocks):
+            matrices = (w_gate, w_value, w_out.T)  # as a picture has them: [hidden unit, feature]
+            circuits = np.any([matrix[:, :ours].any(axis=1) for matrix in matrices], axis=0)
+            gemmas = np.any([matrix[:, ours:].any(axis=1) for matrix in matrices], axis=0)
+            assert not (circuits & gemmas).any()
+            assert circuits.any() == (layer in with_circuit)
+            assert gemmas.sum() == (HIDDEN_UNITS if layer in with_gemma else 0)
+
+
+def test_a_model_with_tiles_runs_beside_the_small_gemma():
+    lowered = beside.lower_beside(transformer(MODEL.circuit, CODES, tiles), hidden_units=128)
+    assert lowered.layout != LOWERED.layout and len(lowered.layout[0]) == WIDTH + 2
+    wide = beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+    gemma.check_weights(wide.weights, wide.config, lowered, TOKENS)
 
 
 def test_next_to_gemma_refuses_a_circuit_that_it_cannot_put_next_to_gemma():
