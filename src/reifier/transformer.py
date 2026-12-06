@@ -89,11 +89,11 @@ class Transformer:
         return tokens
 
 
-def transformer(circuit: Circuit, codes: dict[int, list[int]]) -> Transformer:
+def transformer(circuit: Circuit, codes: dict[int, list[int]], place=layout) -> Transformer:
     """The transformer that runs `circuit` on the tokens of `codes`, {token: its code}. The
     circuit must read one or more whole codes. Feature 0 holds ONE, and features 1, 2, ...
     hold the code of the token and later the code of the next token: each output of the
-    circuit is made where its bit of the code was."""
+    circuit is made where its bit of the code was. `place` is layout.layout or tiles.tiles."""
     bits = len(circuit.outputs)
     depth_of = depths(circuit)
     assert bits and circuit.inputs and len(circuit.inputs) % bits == 0, (
@@ -107,7 +107,7 @@ def transformer(circuit: Circuit, codes: dict[int, list[int]]) -> Transformer:
     read_by_mlps = {name for m in circuit.mlps for name in m.inputs}
     first_row = [ONE] + [None] * bits + [name for name in circuit.inputs if name in read_by_mlps]
     reserved = {name: 1 + i for i, name in enumerate(circuit.outputs)}
-    rows = layout(circuit, first_row, reserved)
+    rows = place(circuit, first_row, reserved)
     for token, code in codes.items():
         assert len(code) == bits, f"token {token} has a code of length {len(code)}, not {bits}"
     tokens = list(codes)

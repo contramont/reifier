@@ -1,4 +1,5 @@
-"""Fast tests of the core, lib.py, fold.py, check.py, show.py and the examples of README.md."""
+"""Fast tests of the core, lib.py, fold.py, tiles.py, check.py, show.py and the examples of
+README.md."""
 
 import random
 import re
@@ -17,6 +18,7 @@ from reifier.circuit import mlp, trace
 from reifier.fold import fold
 from reifier.layout import ONE, depths, layout, release_depths
 from reifier.show import show
+from reifier.tiles import first_run, named_tiles, tiles
 from reifier.transformer import transformer
 
 FIBONACCI_CODES = {token: [token >> 1, token & 1] for token in range(4)}  # the two bits of a token
@@ -178,6 +180,195 @@ def test_a_signal_keeps_one_feature_from_the_layer_that_makes_it_to_the_layer_th
             assert len({row.index(name) for row in rows if name in row}) == 1  # in one feature
 
 
+@lib.subcircuit
+def pair(bits):
+    """Two gates of one subcircuit: at one depth, they are a tile."""
+    return [lib.and_(bits), lib.or_(bits)]
+
+
+def test_a_tile_takes_empty_features_next_to_each_other_or_else_overwrites_or_else_widens():
+    def once(bits):
+        return pair(bits)
+
+    def twice(bits):  # the second tile reads the bits again, so layer 1 does not release them
+        return pair(pair(bits) + bits)
+
+    def four_times(bits):
+        return pair(bits) + pair(bits) + pair(bits) + pair(bits)
+
+    row = [ONE, None, "bits0", "bits1"]
+    # Two empty features next to each other: the tile takes them, though it could overwrite the
+    # bits, and though the bits come first.
+    assert tiles(trace(once, 2), [ONE, "bits0", "bits1", None, None], {})[1] == [
+        *[ONE, None, None],
+        *["pair/and", "pair/or"],
+    ]
+    # One empty feature: the tile takes it and the next one, where it overwrites bits0.
+    assert tiles(trace(once, 2), row, {})[1] == [ONE, "pair/and", "pair/or", None]
+    # Nothing to overwrite: the first tile takes new features, and not the empty one, which is
+    # not next to them. layout.layout fills the empty one first, and parts the tile.
+    assert tiles(trace(twice, 2), row, {}) == [
+        [*row, None, None],
+        [*row, "pair/and", "pair/or"],
+        [ONE, "pair.1/and", "pair.1/or", None, None, None],
+    ]
+    assert layout(trace(twice, 2), row, {})[1] == [ONE, "pair/and", "bits0", "bits1", "pair/or"]
+    # Four tiles of one layer: the first takes the empty features, the second overwrites the
+    # bits, and the last two make the stream wider. None takes what another has taken.
+    made = [f"pair{call}/{gate}" for call in ("", ".1", ".2", ".3") for gate in ("and", "or")]
+    assert tiles(trace(four_times, 2), [ONE, None, None, "bits0", "bits1"], {})[1] == [ONE, *made]
+    assert first_run({0, 1}, width=2, count=2) == 0  # a stream need not have ONE in feature 0
+
+
+def test_mlps_of_one_name_that_do_not_follow_each_other_are_two_tiles():
+    def function(bits):  # the top level, a subcircuit, and the top level again
+        return [lib.and_(bits), *pair(bits), lib.or_(bits)]
+
+    row = tiles(trace(function, 2), [ONE, None, None, None, None, "bits0", "bits1"], {})[1]
+    assert row == [ONE, "and", "pair/and", "pair/or", "or", None, None]  # as the circuit makes them
+
+
+def test_a_tile_takes_a_reserved_feature_only_if_it_is_released_before_its_signal_is_made():
+    def three_tiles(bits):
+        return pair(pair(pair(bits)))
+
+    def read_apart(bits):  # layer 2 reads pair/or, and layer 3 reads pair/and and makes `and`
+        both = pair(bits)
+        return lib.and_([lib.not_(both[1]), both[0]])
+
+    def made_apart(bits):  # layer 1 makes one output, pair/and, and layer 3 the other
+        both = pair(bits)
+        return [both[0], lib.not_(lib.not_(both[1]))]
+
+    def no_bits_first(bits):  # layer 2 releases `half`, and layer 3 makes the outputs
+        return pair(pair(half_adder(bits)))
+
+    row = [ONE, None, "bits0", "bits1"]
+    # Layer 3 makes the reserved signal. The first tile is released by layer 2, and takes its
+    # feature. The second is read by layer 3, and does not: it overwrites the first tile.
+    assert tiles(trace(three_tiles, 2), row, {"pair.2/and": 1})[1:] == [
+        [ONE, "pair/and", "pair/or", None],
+        [ONE, None, "pair.1/and", "pair.1/or"],
+        [ONE, "pair.2/and", "pair.2/or", None],
+    ]
+    # All signals of the tile must be released in time: here pair/and is not.
+    assert tiles(trace(read_apart, 2), row, {"and": 1})[1] == [ONE, None, "pair/and", "pair/or"]
+    # Each reserved feature is lent until its own signal is made: the code is features 1 and 2,
+    # and pair/or takes feature 2, which layer 2 releases and layer 3 writes.
+    assert transformer(trace(made_apart, 2), FIBONACCI_CODES, tiles).layout[1:] == [
+        [ONE, "pair/and", "pair/or", None, None],
+        [ONE, "pair/and", None, "not", None],
+        [ONE, "pair/and", "not.1", None, None],
+    ]
+    # A tile that may not overwrite takes a lent feature too, if it is empty.
+    rows = transformer(trace(no_bits_first, 2), FIBONACCI_CODES, tiles).layout
+    assert rows[1] == [ONE, "half:0", "half:1", None, None]
+
+
+def test_a_tile_with_an_output_that_need_not_be_a_bit_takes_no_part_in_overwriting():
+    def function(bits):
+        total = half_adder(bits)[0]  # nothing reads the other output, the carry
+        return [lib.not_(total), lib.and_(pair(bits))]
+
+    def mixed(bits):  # a gate and a table of the top level: one tile, of a bit and two others
+        return [lib.and_(bits), lib.table(bits, lambda case: 1 / 2 if case[0] else case[1], "t")]
+
+    assert tiles(trace(function, 2), [ONE, "bits0", "bits1"], {}) == [
+        [ONE, "bits0", "bits1", None, None],
+        [ONE, "pair/and", "pair/or", "half:0", "half:1"],  # `pair` overwrites, and `half` does not
+        [ONE, "not", "and", None, None],
+    ]
+    # Nor is `half` overwritten, though it comes first: the bits of `pair` are.
+    assert tiles(trace(function, 2), [ONE, None, None, "bits0", "bits1"], {})[1:] == [
+        [ONE, "half:0", "half:1", "pair/and", "pair/or"],
+        [ONE, None, None, "not", "and"],
+    ]
+    assert tiles(trace(mixed, 2), [ONE, "bits0", "bits1"], {})[1] == [
+        *[ONE, None, None],  # the tile does not overwrite the bits: two of its outputs are no bits
+        *["and", "t:0", "t:1"],
+    ]
+    assert tiles(trace(lambda bits: mixed(bits)[::-1], 2), [ONE, "bits0", "bits1"], {})[1] == [
+        *[ONE, None, None],
+        *["and", "t:0", "t:1"],  # the outputs of a tile are in the order in which they are made
+    ]
+
+
+def test_with_tiles_a_signal_keeps_its_feature_and_the_outputs_of_a_tile_are_next_to_each_other():
+    sponge = transformer(keccak.circuit(), keccak.CODES, tiles)
+    digits = transformer(adder.circuit(), dict(enumerate(adder.CODES.values())), tiles)
+    for model in (transformer(trace(fibonacci, 4), FIBONACCI_CODES, tiles), sponge, digits):
+        rows = model.layout
+        depth_of = depths(model.circuit)
+        for name, released_at in release_depths(model.circuit, depth_of).items():
+            held_at = [depth for depth, row in enumerate(rows) if name in row]
+            assert held_at == list(range(depth_of[name], min(released_at, len(rows))))
+            assert len({row.index(name) for row in rows if name in row}) == 1  # in one feature
+        for row, found in zip(rows[1:], named_tiles(model)):
+            for _, _, features in found:  # an output of the circuit is in its bit of the code
+                new = [feature for feature in features if row[feature] not in model.circuit.outputs]
+                assert new == list(range(new[0], new[0] + len(new))) if new else features
+    check_transformer(sponge, np.random.default_rng(0).integers(0, 256, 64) + keccak.FIRST)
+    check_transformer(digits, [adder.SYMBOLS.index(symbol) for symbol in "123+246=369+517=886"])
+    # Features are used again: this stream is as wide as that of layout.layout, for 170 signals.
+    narrow = transformer(keccak.circuit(), keccak.CODES).layout
+    assert (len(narrow[0]), len(sponge.layout[0]), len(depths(sponge.circuit))) == (51, 51, 170)
+    assert sponge.layout != narrow
+
+
+def test_a_tile_has_a_name_and_in_w_out_it_is_a_rectangle_of_its_hidden_units_and_features():
+    model = transformer(keccak.circuit(), keccak.CODES, tiles)
+    found = named_tiles(model)
+    # A block of the sponge is one tile: the parities of the columns, then theta, then chi.
+    steps = ["c", "theta", "chi"]
+    names = [f"round{12 + depth // 3}/{steps[depth % 3]}" for depth in range(6)] + ["next"]
+    assert [[name for name, _, _ in tiles_of_block] for tiles_of_block in found] == [
+        [name] for name in names
+    ]
+    # Theta writes the 50 bits of the state, and chi writes it where theta wrote it. Eight of
+    # those features are the code's, which the last block writes: until then they are lent.
+    assert found[1][0][1:] == (range(346), list(range(1, 51)))
+    assert found[2][0][2] == list(range(1, 51)) and found[6][0][2] == list(range(1, 9))
+    for block, [(_, units, features)] in zip(model.blocks, found):
+        written = np.flatnonzero(block.w_out[:, units].any(axis=1))
+        assert written.tolist() == features  # its hidden units write its features, and no others
+    adds = named_tiles(fibonacci_model())  # with layout.layout: the same tiles, in other features
+    assert [name for name, _, _ in adds[1]] == ["add/or.2", "add/xor/atleast"]
+    assert adds[1][1][1:] == (range(2, 8), [4, 6, 7])
+
+
+def test_the_name_of_a_tile_is_what_the_names_of_its_mlps_share_in_whole_words_and_numbers():
+    @lib.subcircuit
+    def gates(bits):  # gates/and and gates/any share "gates/a": the names part inside a word
+        return [lib.and_(bits), lib.threshold_gate(bits, [1, 1], 1, "any")]
+
+    @lib.subcircuit
+    def digits(bits):  # digits/0 and digits/1 share "digits/"
+        return [lib.threshold_gate(bits, [1, 1], 2, "0"), lib.threshold_gate(bits, [1, 1], 1, "1")]
+
+    def negations(bits):  # layer 2 makes not.1 and not.2, which share "not."
+        first = lib.not_(bits[0])
+        return [lib.not_(first), lib.not_(first)]
+
+    def wide_sum(bits):  # layer 3 makes add/or.11 to add/or.18, which share "add/or.1"
+        return lib.add(bits[:10], bits[10:])
+
+    def names(function, bits=2, codes=FIBONACCI_CODES):
+        found = named_tiles(transformer(trace(function, bits), codes, tiles))
+        return [[name for name, _, _ in tiles_of_block] for tiles_of_block in found]
+
+    assert names(gates) == [["gates"]] and names(digits) == [["digits"]]
+    assert names(negations) == [["not"], ["not"]]
+    assert names(lambda bits: [lib.and_(bits), lib.or_(bits)]) == [[""]]  # they share nothing
+    ten_bits = {token: [token >> bit & 1 for bit in range(10)] for token in range(4)}
+    assert (
+        "add/or" in names(wide_sum, 20, ten_bits)[2]
+        and "add/or.1" not in names(wide_sum, 20, ten_bits)[2]
+    )
+    assert named_tiles(transformer(trace(pair, 2), FIBONACCI_CODES, tiles)) == [
+        [("pair", range(4), [1, 2])]
+    ]
+
+
 def test_a_block_has_the_units_of_its_mlps_then_the_erasers_then_the_constant_unit():
     block = transformer(trace(lib.and_, 2), {0: [0], 1: [1]}).blocks[0]
     assert block.units == ["and#0", "and#1", "erase inputs0", "erase inputs1", "constant"]
@@ -193,8 +384,9 @@ def test_transformer_refuses_a_circuit_or_codes_that_it_cannot_use():
         "no signal may be named ONE": lambda bits: lib.threshold_gate(bits, [1, 1, 1], 1, "ONE"),
     }
     for message, function in refused.items():
-        with pytest.raises(AssertionError, match=message):
-            transformer(trace(function, 3), FIBONACCI_CODES)
+        for place in (layout, tiles):
+            with pytest.raises(AssertionError, match=message):
+                transformer(trace(function, 3), FIBONACCI_CODES, place)
     with pytest.raises(AssertionError, match="token 1 has a code of length 1, not 2"):
         transformer(trace(fibonacci, 4), {0: [0, 0], 1: [1]})
 
@@ -229,8 +421,9 @@ def test_random_circuits_are_exact_as_transformers_with_and_without_the_value_on
         output_values = [0, 1, 1 / 2] if seed % 2 else [0, 1]
         circuit = trace(random_function(seed, output_values), 6)
         tokens = np.random.default_rng(seed).integers(0, 8, 40)
-        check_transformer(transformer(circuit, codes), tokens)
-        check_transformer(transformer(fold(circuit), codes), tokens)
+        for place in (layout, tiles):
+            check_transformer(transformer(circuit, codes, place), tokens)
+            check_transformer(transformer(fold(circuit), codes, place), tokens)
 
 
 def test_folding_a_random_circuit_changes_none_of_its_outputs():
@@ -418,9 +611,9 @@ def test_the_second_example_of_the_readme_saves_a_checkpoint_of_gemma(tmp_path, 
     assert Path("out", "model.safetensors").exists()  # `save` checks the weights before it writes
 
 
-def test_the_core_has_at_most_500_lines_and_src_at_most_3200():
+def test_the_core_has_at_most_500_lines_and_src_at_most_4000():
     source = Path(__file__).parent.parent / "src"
     lines = {path.name: path.read_text().count("\n") for path in source.rglob("*.py")}  # as wc -l
     core = ["__init__.py", "circuit.py", "layout.py", "transformer.py"]
     assert sum([lines[name] for name in core]) <= 500
-    assert sum(lines.values()) <= 3200
+    assert sum(lines.values()) <= 4000
