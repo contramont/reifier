@@ -1,11 +1,14 @@
 """Step 15, pictures: the weights of the MLP blocks of a model as one grey image, in an SVG file.
 
-Every pixel shows weights: the picture has no lines and no text. A block is three matrices: w_gate
-and w_value side by side, and w_out above them, as wide as both and half as high, so that each of
-the three has the same area. The first block is at the bottom, so the stream flows upward, and all
-blocks are equally high. Every matrix has the features from left to right and the hidden units
-from bottom to top: w_out is drawn on its side. With tiles.py, each part of a circuit is a
-rectangle of its own, and tiles.named_tiles says which.
+Every pixel shows weights: the picture has no lines and no text. A block is two parts, equally
+large. The lower part is w_gate and w_value as one matrix, with their rows in turn: the row of
+w_gate of a hidden unit, then its row of w_value just above. So the two rows that a hidden unit
+multiplies (see transformer.py) are next to each other, and where a picture has fewer rows of
+pixels than that, they are in one. The upper part is w_out, on its side. So both parts have the
+features from left to right and the hidden units from bottom to top, and a hidden unit is as high
+up in one as in the other. The first block is at the bottom, so the stream flows upward, and all
+blocks are equally high. With tiles.py, each part of a circuit is a rectangle of its own, and
+tiles.named_tiles says which.
 
 A circuit beside a trained model (see beside.py, next_to.py) has the first features of the stream,
 and the model the last. The picture then has two sides. The left side, three quarters of it, is the
@@ -59,15 +62,15 @@ def pool(matrix: np.ndarray, height: int, width: int) -> np.ndarray:
 
 
 def block_pixels(block, features: slice, height: int, width: int) -> np.ndarray:
-    """The pixels [3 * height, width] of `block` on `features`, upside down: w_gate and w_value,
-    then w_out, of the hidden units that have a weight there. Without such units, it is zeros."""
+    """The pixels [2 * height, width] of `block` on `features`, upside down: the rows of w_gate
+    and w_value in turn, then w_out, of the hidden units that have a weight there. Without such
+    units, it is zeros."""
     w_gate, w_value, w_out = block[0][:, features], block[1][:, features], block[2].T[:, features]
     units = w_gate.any(axis=1) | w_value.any(axis=1) | w_out.any(axis=1)
     if not units.any():
-        return np.zeros((3 * height, width))
-    left, right = width // 2, width - width // 2
-    pair = [pool(w_gate[units], 2 * height, left), pool(w_value[units], 2 * height, right)]
-    return np.vstack([np.hstack(pair), pool(w_out[units], height, width)])
+        return np.zeros((2 * height, width))
+    in_turn = np.stack([w_gate[units], w_value[units]], axis=1).reshape(-1, w_gate.shape[1])
+    return np.vstack([pool(in_turn, height, width), pool(w_out[units], height, width)])
 
 
 def shade(pixels: np.ndarray) -> np.ndarray:
@@ -88,7 +91,7 @@ def sheet(blocks, trained: int, width: int, height: int) -> np.ndarray:
     ours = features - trained  # the features of the circuit: the first of the stream
     # The pixels across the model's side: a quarter, or none or all if the picture has one side.
     right = width // 4 if 0 < trained < features else width * bool(trained)
-    high = max(1, height // (3 * len(blocks)))  # the pixels up w_out: a block is three times it
+    high = max(1, height // (2 * len(blocks)))  # the pixels up w_out: a block is twice it
     greys = []
     for part, wide in ((slice(0, ours), width - right), (slice(ours, features), right)):
         pixels = [block_pixels(block, part, high, wide) for block in blocks]
@@ -113,7 +116,7 @@ def picture(blocks, trained: int = 0, width: int = 1024, height: int = 2048) -> 
     block b of an ideal transformer. The last `trained` features are those of a trained model:
     Gemma has config["hidden_size"] of them. The picture is `width` pixels wide and about
     `height` high: the height is rounded down so that every block gets the same number of rows,
-    and a block gets three rows at least. The SVG holds one image, so it can have no seam."""
+    and a block gets two rows at least. The SVG holds one image, so it can have no seam."""
     grey = sheet(blocks, trained, width, height)
     size = f'width="{grey.shape[1]}" height="{grey.shape[0]}"'
     box = f'{size} viewBox="0 0 {grey.shape[1]} {grey.shape[0]}"'

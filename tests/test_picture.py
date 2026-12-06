@@ -78,42 +78,48 @@ def test_a_pixel_is_the_largest_magnitude_that_it_covers_or_the_entry_that_it_is
     assert pool(not_numbers, 1, 2).tolist() == [[np.inf, np.inf]]
 
 
-def test_a_block_is_w_gate_and_w_value_side_by_side_and_w_out_as_wide_as_both_and_half_as_high():
+def test_a_block_is_the_rows_of_w_gate_and_w_value_in_turn_and_w_out_above_them_as_large():
     both = slice(0, 2)  # the features of FIRST and SECOND
-    assert block_pixels(FIRST, both, height=2, width=4).tolist() == [
-        *[[1, 0, 0, 3]] * 2,  # the first hidden unit: w_gate, and w_value to the right of it
-        *[[0, 2, 4, 0]] * 2,  # a hidden unit is twice as high here as in w_out
-        [5, 5, 0, 0],  # w_out, on its side: the first hidden unit writes feature 0. A feature is
-        [0, 0, 6, 6],  # as wide here as in w_gate and w_value together
+    assert block_pixels(FIRST, both, height=4, width=4).tolist() == [
+        [1, 1, 0, 0],  # the first hidden unit: its row of w_gate,
+        [0, 0, 3, 3],  # and its row of w_value
+        [0, 0, 2, 2],  # the second hidden unit
+        [4, 4, 0, 0],
+        *[[5, 5, 0, 0]] * 2,  # w_out, on its side: the first hidden unit writes feature 0. A
+        *[[0, 0, 6, 6]] * 2,  # hidden unit is as high here as its two rows above
     ]
-    assert block_pixels(SECOND, both, height=3, width=4).tolist() == [
-        *[[7, 0, 0, 0]] * 2,
-        *[[0, 0, 8, 0]] * 2,  # the third hidden unit: the second, which has no weights, is left out
+    assert block_pixels(SECOND, both, height=6, width=4).tolist() == [
+        *[[7, 7, 0, 0], [0, 0, 0, 0]],  # w_gate of the first hidden unit, and its w_value
+        *[[0, 0, 0, 0], [8, 8, 0, 0]],  # the third: the second, which has no weights, is left out
         *[[0, 0, 0, 0]] * 2,
-        *[[0, 0, 0, 0]] * 2,
-        [9, 9, 10, 10],  # the last hidden unit writes both features
+        *[[0, 0, 0, 0]] * 4,
+        *[[9, 9, 10, 10]] * 2,  # the last hidden unit writes both features
     ]
-    assert block_pixels(FIRST, both, height=1, width=7).tolist() == [
-        [1, 1, 0, 0, 0, 3, 3],  # of an odd number of pixels, w_value has one more than w_gate
-        [0, 0, 2, 4, 4, 0, 0],
-        [5, 5, 5, 5, 6, 6, 6],
+    assert block_pixels(FIRST, both, height=2, width=3).tolist() == [
+        [1, 1, 3],  # with one row of pixels for a hidden unit, it shows the larger of the two
+        [4, 4, 2],
+        [5, 5, 0],
+        [0, 0, 6],
     ]
     assert not block_pixels(FIRST, slice(2, 2), height=1, width=4).any()  # no feature: zeros
 
 
 def test_a_sheet_has_the_first_block_at_the_bottom_and_all_blocks_are_equally_high():
     magnitudes = [
-        [9, 9, 10, 10],  # w_out of the second block: three hidden units in two rows of pixels
+        [9, 9, 10, 10],  # w_out of the second block: three hidden units in four rows of pixels
+        *[[0, 0, 0, 0]] * 3,
+        [0, 0, 0, 0],  # its w_gate and w_value: six rows in four rows of pixels
+        [8, 8, 0, 0],
         [0, 0, 0, 0],
-        [0, 0, 0, 0],  # its w_gate and w_value: three hidden units in four rows
-        [0, 0, 8, 0],
-        *[[7, 0, 0, 0]] * 2,
-        [0, 0, 6, 6],  # the first block: nothing is between the two
-        [5, 5, 0, 0],
-        *[[0, 2, 4, 0]] * 2,
-        *[[1, 0, 0, 3]] * 2,  # its first hidden unit is at the bottom, and feature 0 on the left
+        [7, 7, 0, 0],
+        *[[0, 0, 6, 6]] * 2,  # the first block: nothing is between the two
+        *[[5, 5, 0, 0]] * 2,
+        [4, 4, 0, 0],
+        [0, 0, 2, 2],
+        [0, 0, 3, 3],
+        [1, 1, 0, 0],  # w_gate of its first hidden unit is at the bottom, and feature 0 on the left
     ]
-    greys = sheet(iter([FIRST, SECOND]), trained=0, width=4, height=12)
+    greys = sheet(iter([FIRST, SECOND]), trained=0, width=4, height=16)
     assert np.array_equal(greys, shade(np.array(magnitudes)))
     zeros = tuple(np.zeros_like(matrix) for matrix in FIRST)
     many = (np.ones((40, 2)), np.ones((40, 2)), np.ones((2, 40)))  # 40 hidden units to FIRST's two
@@ -121,7 +127,7 @@ def test_a_sheet_has_the_first_block_at_the_bottom_and_all_blocks_are_equally_hi
     assert greys.shape == (54, 4) and greys[:18].any(axis=1).all()  # FIRST, the last, is on top
     assert not greys[18:36].any()  # a block of zeros is black
     assert (greys[36:] == shade(np.arange(7.0))[1]).all()  # all 1: the least of six magnitudes
-    assert sheet([FIRST], 0, width=7, height=2).shape == (3, 7)  # a block is three rows at least
+    assert sheet([FIRST], 0, width=7, height=1).shape == (2, 7)  # a block is two rows at least
     with pytest.raises(AssertionError, match="no block"):
         sheet([], 0, width=4, height=8)
     wider = (np.ones((1, 3)), np.ones((1, 3)), np.ones((3, 1)))  # three features to FIRST's two
@@ -142,31 +148,31 @@ def test_the_features_of_a_trained_model_are_the_right_side_with_the_hidden_unit
     w_out[[1, 3, 5, 4], [0, 1, 2, 3]] = [8, 9, 10, 11]  # unit 0 writes feature 1, and so on
     block = (w_gate, np.zeros((4, 6)), w_out)
     ours, theirs = slice(0, 3), slice(3, 6)
-    assert block_pixels(block, ours, height=2, width=6).tolist() == [
-        *[[1, 0, 2, 0, 0, 0]] * 2,  # units 0 and 3, on the features of the circuit
-        *[[6, 0, 0, 0, 0, 0]] * 2,
-        [0, 0, 8, 8, 0, 0],
-        [0, 0, 0, 0, 0, 0],
+    assert block_pixels(block, ours, height=2, width=3).tolist() == [
+        [1, 0, 2],  # units 0 and 3, on the features of the circuit
+        [6, 0, 0],
+        [0, 8, 0],
+        [0, 0, 0],
     ]
-    assert block_pixels(block, theirs, height=3, width=6).tolist() == [
-        *[[3, 4, 0, 0, 0, 0]] * 2,  # units 1, 2 and 3, on the features of the model
-        *[[0, 5, 0, 0, 0, 0]] * 2,
-        *[[0, 0, 7, 0, 0, 0]] * 2,
-        [9, 9, 0, 0, 0, 0],
-        [0, 0, 0, 0, 10, 10],
-        [0, 0, 11, 11, 0, 0],  # so every weight of the block is on one side, and on one only
+    assert block_pixels(block, theirs, height=3, width=3).tolist() == [
+        [3, 4, 0],  # units 1, 2 and 3, on the features of the model
+        [0, 5, 0],
+        [0, 0, 7],
+        [9, 0, 0],
+        [0, 0, 10],
+        [0, 11, 0],  # so every weight of the block is on one side, and on one only
     ]
     alone = (w_gate[1:3], np.zeros((2, 6)), w_out[:, 1:3])  # a block of the model's units only
     greys = sheet([block, alone], trained=3, width=16, height=12)
-    left = [block_pixels(each, ours, height=2, width=12) for each in (block, alone)]
-    right = [block_pixels(each, theirs, height=2, width=4) for each in (block, alone)]
+    left = [block_pixels(each, ours, height=3, width=12) for each in (block, alone)]
+    right = [block_pixels(each, theirs, height=3, width=4) for each in (block, alone)]
     # The model's side is a quarter of the width, and each side has greys of its own: its largest
     # magnitude is white, 8 on the left and 11 on the right.
     assert np.array_equal(greys[::-1], np.hstack([shade(np.vstack(left)), shade(np.vstack(right))]))
     assert greys[:, :12].max() == greys[:, 12:].max() == 255
     assert not greys[:6, :12].any() and greys[:6, 12:].any()  # no unit of the circuit: black
     for trained in (0, 6):  # the picture of a circuit alone, or of a model alone, is one side
-        whole = shade(block_pixels(block, slice(0, 6), height=4, width=16))[::-1]
+        whole = shade(block_pixels(block, slice(0, 6), height=6, width=16))[::-1]
         assert np.array_equal(sheet([block], trained, width=16, height=12), whole)
 
 
@@ -190,7 +196,7 @@ def test_a_png_file_holds_the_greys_and_a_picture_is_an_svg_file_with_that_one_i
     assert drawn.shape == (294, 200)  # seven blocks, each 42 pixels high
     two_sides = read_picture(picture([FIRST], trained=1, width=16, height=12))
     assert np.array_equal(two_sides, sheet([FIRST], 1, 16, 12))
-    assert read_picture(picture([FIRST])).shape == (2046, 1024)  # by default: about 2048 high
+    assert read_picture(picture([FIRST])).shape == (2048, 1024)  # by default
 
 
 def test_the_first_picture_of_the_readme_is_the_one_that_examples_pictures_py_draws():
@@ -198,7 +204,7 @@ def test_the_first_picture_of_the_readme_is_the_one_that_examples_pictures_py_dr
     # pictures, and put them in assets. The other two need the weights of the real Gemma.
     asset = Path(__file__).parent.parent / "assets" / "keccak.svg"
     drawn = read_picture(picture(SPONGE_BLOCKS, height=1024))  # as the example calls it
-    assert np.array_equal(read_picture(asset.read_text()), drawn) and drawn.shape == (1008, 1024)
+    assert np.array_equal(read_picture(asset.read_text()), drawn) and drawn.shape == (1022, 1024)
 
 
 @pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])

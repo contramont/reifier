@@ -101,9 +101,10 @@ with `layout`, and 265 for that of `examples/alongside.py`, where `layout` needs
 
 `picture` draws the weights of the MLP blocks of a model as one grey image, without lines and
 without text: every pixel shows weights. The first block is at the bottom, and all blocks are
-equally high. A block is three matrices with its norm weights folded in: `w_gate` and `w_value`
-side by side, and above them `w_out`, on its side, as wide as both and half as high. Every matrix
-has the features from left to right and the hidden units from bottom to top. A pixel shows the
+equally high. A block is two parts, equally large, with its norm weights folded in. The lower part
+is `w_gate` and `w_value` as one matrix, with their rows in turn: the two rows that a hidden unit
+multiplies are next to each other. The upper part is `w_out`, on its side. So both parts have the
+features from left to right and the hidden units from bottom to top. A pixel shows the
 largest magnitude of the weights that it covers. Zero is black, and any other grey is the rank of
 that magnitude among the different magnitudes of its side of the picture. `examples/pictures.py`
 draws three sponges. The first is that of `examples/keccak.py` in tiles, as an ideal transformer:
@@ -118,10 +119,10 @@ columns of the state, then `round12/theta` and `round12/chi`, then the same thre
 round, and `next`, which writes the code at the far left. The bright stroke in `w_out` is the tile:
 each of its MLPs writes one bit, and the bits are next to each other. `round12/theta` and
 `round12/chi` write the state to the same 50 features. Under the stroke, the tile reads the inputs,
-or what the blocks below it wrote: in `w_gate` on the left, and in `w_value` on the right. The bar
-at the left of both is ONE, the bias. The level line at the top of `w_out` is the constant unit.
-The thin lines under it, and at the top of `w_value`, are the hidden units that erase what is no
-longer read. Of the last round, the circuit keeps only what its outputs need.
+or what the blocks below it wrote, with `w_gate` and `w_value` of a hidden unit in the same rows
+of pixels. The bar at the left is ONE, the bias. The level line at the top of `w_out` is the
+constant unit. The thin lines under it, and at the top of the lower part, are the hidden units
+that erase what is no longer read. Of the last round, the circuit keeps only what its outputs need.
 
 A circuit beside Gemma has the first features of the stream, and Gemma the last. A picture then
 has two sides. The left three quarters are the circuit's features, with the hidden units that read
@@ -136,8 +137,8 @@ weight of the circuit. Each side has greys of its own. The second sponge is that
 
 The lower 21 layers are the circuit's: two tiles for the first round, three for each later one,
 and `next`. From the second tile on, theta and chi write the state within the same 200 features. A
-block has two to four copies of each hidden unit, one above the other. The bar in `w_gate` and
-`w_value` is ONE, which a lowered model holds in 15 more features, right after the code: there
+block has two to four copies of each hidden unit, one above the other. The bar in the lower part
+of a block is ONE, which a lowered model holds in 15 more features, right after the code: there
 the state is parted in two. Then come Gemma's 18 layers, and one last layer of the circuit. The
 third sponge is next to Gemma:
 
