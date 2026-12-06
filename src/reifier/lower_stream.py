@@ -12,13 +12,20 @@ an RMSNorm divides x by the root mean square (RMS) of its features, and then mul
 feature by a weight. A feature holds a bit as minus or plus its size, so the RMS of the stream
 is the same whatever the bits are (see `feature_sizes`, `stream_square`). A pre-norm is then a
 fixed scaling: its weights make every bit -READ_SIZE or +READ_SIZE where the sublayer reads
-it. A post-norm divides by the RMS of what the sublayer outputs, so that RMS must not depend
-on the bits either (see lower.normed_block). Two cases need care. An MLP with several outputs
-may output numbers that are not bits (see circuit.py): with each output held as 2 * value - 1,
-their squares must add up to the same number for every input, as those of lib.table do (see
-`check_sampled_values`). And a block that overwrites a bit adds new - old to the feature,
-which is 0 or twice a bit. It then has one more row of w_out, a dropped row, which gets new + old:
-the post-norm counts it in the RMS and multiplies it by 0 (see lower.dropped_rows).
+it. An MLP with several outputs may output numbers that are not bits (see circuit.py): with
+each output held as 2 * value - 1, their squares must add up to the same number for every
+input, as those of lib.table do (see `check_sampled_values`). A post-norm divides by the RMS
+of what the sublayer outputs, so each block also outputs the anchor: a constant, in
+ANCHOR_ROWS rows beyond the layout, which the post-norm multiplies by 0. It is ANCHOR times
+as large in squares as all the rest, so the post-norm divides by a number that the block
+knows (see lower.normed_block). If the stream holds other features, as those of a pretrained
+model beside the circuit (see beside.py), a pre-norm divides by a larger RMS, and the gates
+and values of a block read their bits a little smaller: the anchor, which the same gates and
+values make, shrinks as much, and the post-norm makes up for both. So what a block writes,
+and what an eraser takes away, does not depend on the rest of the stream: erasing works
+beside any model. An earlier reifier cleared features beside Gemma's layers with a constant
+too, K, in a quarter of the stream that the post-norm dropped (in the branch
+components-eraser).
 
 GELU. A hidden unit of Gemma is gelu(gate) * value, and GELU is close to ReLU only far from
 0. The gate margin of a unit is the least distance of its gate from 0 over all inputs, not
@@ -32,7 +39,9 @@ The query of head h is made so that the key of the token h positions back scores
 
 Magnitudes. The weights of the lowered transformer, and the gates and values of its hidden
 units that are on, are in the ranges of a trained Gemma: the constants of both files set them,
-and lower.block_scales balances the gates and the values of each block.
+and lower.block_scales balances the gates and the values of each block. The anchor is the
+exception: the unit that writes it is on far more than any other, and the post-norm weights
+are about sqrt(ANCHOR) = 32 times what they would be without it.
 
 Noise. The weights of a saved model are slightly off, for example after rounding to 16 bits:
 that is noise on the weights. ONE is held in ONE_FEATURES features of different sizes, so
@@ -55,6 +64,11 @@ BIT_SIZE = 2.0  # a feature holds a bit as -2 or +2: twice the RMS of Gemma's em
 READ_SIZE = 6.5  # a bit after a pre-norm: so large that the gate weights of lib.table are under 1
 ONE_FEATURES = 16  # the features that hold ONE: a bias is 16 small weights, not one large one
 ONE_SPREAD = 0.5  # the ONE features hold from 1 - 0.5 to 1 + 0.5 times BIT_SIZE (see `one_sizes`)
+# A block also outputs the anchor, a constant, to ANCHOR_ROWS rows that its post-norm multiplies
+# by 0. Its squares are ANCHOR times those of the rest: the rest then moves the RMS that the
+# post-norm divides by a 2048th of its own share at most, a quarter of what bf16 can tell.
+ANCHOR = 1024.0
+ANCHOR_ROWS = 16  # more rows, smaller weights
 SAMPLES = 64  # the random inputs of `sample_values`: the norms need no more (see `mean_squares`)
 KEY_VALUE_WEIGHT = 0.375  # each weight of a key and a value: large beside noise of a fixed size
 # Most layers of Gemma have sliding attention: a token attends only to the last 512 tokens, and

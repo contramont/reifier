@@ -10,17 +10,25 @@ import pytest
 from conftest import checksum, small_metadata
 
 from reifier import checkpoint, gemma, lib
-from reifier.beside import TINY_GEMMA
+from reifier.beside import TINY_PRETRAINED
 from reifier.check import expected_stream, signal_values
 from reifier.circuit import mlp, trace
 from reifier.fold import fold
 from reifier.layout import ONE
 from reifier.lower import GATE_MARGIN, MAX_COPIES, MAX_GATE_WEIGHT, OUT_WEIGHT, VALUE_RATIO, lower
-from reifier.lower_stream import BIT_SIZE, ONE_SPREAD, READ_SIZE, feature_sizes, lowered_layout
+from reifier.lower_stream import (
+    ANCHOR,
+    ANCHOR_ROWS,
+    BIT_SIZE,
+    ONE_SPREAD,
+    READ_SIZE,
+    feature_sizes,
+    lowered_layout,
+)
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
-FEATURES = 120  # the features of a small Gemma: the sponge needs 116, with its dropped rows
+FEATURES = 120  # the features of a small Gemma: the sponge needs 82, with the anchor rows
 HIDDEN_UNITS = 1024  # the hidden units of each of its layers
 BIT_CODES = {5: [0], 6: [1]}  # two tokens whose codes are one bit
 PAIR_CODES = {5 + token: [token >> 1, token & 1] for token in range(4)}  # codes of two bits
@@ -67,13 +75,11 @@ def test_a_small_gemma_holds_the_ideal_stream_times_its_sizes_and_gives_the_same
 
 def test_a_model_with_tiles_is_lowered_as_any_other_and_runs_in_a_small_gemma():
     lowered = lower(transformer(SPONGE.circuit, SPONGE.codes, tiles), HIDDEN_UNITS)
-    # As wide as LOWERED_SPONGE, 66 features, with other signals in them. A tile overwrites what
-    # it can: theta the bits that it reads, and chi theta, with a dropped row for each of 50 bits.
+    # As wide as LOWERED_SPONGE, 66 features, with other signals in them: a tile overwrites what
+    # it can, theta the bits that it reads, and chi theta.
     rows = [len(block.w_out) for block in lowered.blocks]
-    assert (len(lowered.layout[0]), max(rows)) == (
-        66,
-        116,
-    ) and lowered.layout != LOWERED_SPONGE.layout
+    assert len(lowered.layout[0]) == 66 and lowered.layout != LOWERED_SPONGE.layout
+    assert rows == [66 + ANCHOR_ROWS] * len(rows)
     weights = gemma.build_weights(lowered, SMALL_3.shapes, SMALL_3.config)
     gemma.check_weights(weights, SMALL_3.config, lowered, SPONGE_TOKENS, tolerance=0.02)
 
@@ -115,18 +121,19 @@ def test_no_weight_is_larger_than_the_constants_say():
         assert np.abs(lowered.embedding).max() == BIT_SIZE * (1 + ONE_SPREAD)  # the largest ONE
 
 
-def test_an_overwritten_feature_has_a_dropped_row_and_the_rms_of_the_outputs_is_fixed():
+def test_a_block_writes_the_anchor_and_the_rms_of_its_outputs_is_then_fixed():
     streams = expected_streams(LOWERED_SPONGE, SPONGE_TOKENS)
     width = len(LOWERED_SPONGE.layout[0])
-    for depth in (2, 3, 4):  # the blocks of the sponge that overwrite features
-        block = LOWERED_SPONGE.blocks[depth - 1]
-        cells = zip(LOWERED_SPONGE.layout[depth - 1], LOWERED_SPONGE.layout[depth])
-        overwritten = [new for old, new in cells if old and new and old != new]
-        assert overwritten
-        assert len(block.w_out) == width + len(overwritten)  # a dropped row for each
+    for depth, block in enumerate(LOWERED_SPONGE.blocks, 1):
+        assert len(block.w_out) == width + ANCHOR_ROWS
         outputs = mlp_outputs(block, streams[depth - 1])
-        squares = (outputs**2).sum(axis=1)  # the post-norm divides by the root of their mean
-        assert np.ptp(squares) < 1e-9 * squares.mean()  # the same, whatever the bits are
+        anchor = (outputs[:, width:] ** 2).sum(axis=1)
+        rest = (outputs[:, :width] ** 2).sum(axis=1)
+        # A block that overwrites a bit adds 0 or twice a bit to its feature, so the rest moves:
+        # lower.output_square counts its mean roughly, and the anchor stays far larger.
+        assert (anchor > ANCHOR / 2 * rest).all()
+        squares = anchor + rest  # the post-norm divides by the root of their mean
+        assert np.ptp(squares) < 2 / ANCHOR * squares.mean()
 
 
 def test_a_block_erases_again_what_the_block_before_it_left_of_a_signal():
@@ -269,8 +276,8 @@ def test_build_weights_says_what_a_gemma_is_too_small_for_and_which_layers_must_
     few_layers = SMALL_3.config | {"layer_types": ["sliding_attention"] * 6}
     with pytest.raises(AssertionError, match="next_token needs 7 layers, and Gemma has 6"):
         gemma.build_weights(LOWERED_SPONGE, SMALL_3.shapes, few_layers)
-    narrow = small_metadata(3, 100, HIDDEN_UNITS, layers=8, tokens=300)
-    with pytest.raises(AssertionError, match="next_token needs 116 features, and Gemma has 100"):
+    narrow = small_metadata(3, 80, HIDDEN_UNITS, layers=8, tokens=300)
+    with pytest.raises(AssertionError, match="next_token needs 82 features, and Gemma has 80"):
         gemma.build_weights(LOWERED_SPONGE, narrow.shapes, narrow.config)
     # The adder reads 8 tokens: on this Gemma, layers 0 and 1 attend.
     full = SMALL_3.config | {"layer_types": ["sliding_attention"] + ["full_attention"] * 7}
@@ -341,10 +348,10 @@ def test_the_keccak_tensors_for_gemma_3_are_those_that_ran_on_the_real_model():
     lowered = lower(transformer(keccak.circuit(), keccak.CODES), hidden_units)
     weights = gemma.build_weights(lowered, metadata.shapes, metadata.config)
     # Another number means that a weight changed: run the tests of a real Gemma, then put it here.
-    assert checksum(weights) == 177880831
+    assert checksum(weights) == 2733315668
 
 
-@pytest.mark.parametrize("small, pinned", [(SMALL_3, 2385511091), (SMALL_4, 2582461368)])
+@pytest.mark.parametrize("small, pinned", [(SMALL_3, 1069712746), (SMALL_4, 1272615602)])
 def test_the_tensors_of_the_adder_for_a_small_gemma_have_not_changed(small, pinned):
     # The adder has a head that copies nothing, and on Gemma 3 it attends in two layers: the
     # sponge above has neither. Another number means that a weight of the adder changed: the
@@ -374,8 +381,8 @@ def test_run_gives_what_hugging_face_transformers_gives_on_gemma_3s_own_weights(
     assert np.abs(logits - output.logits[0, -16:].cpu().numpy()).max() < 0.01
 
 
-# beside.TINY_GEMMA is only a model to run beside a circuit: its 128 features hold none.
-@pytest.mark.parametrize("repo", [repo for repo in checkpoint.REVISIONS if repo != TINY_GEMMA])
+# beside.TINY_PRETRAINED is only a model to run beside a circuit: its 128 features hold none.
+@pytest.mark.parametrize("repo", [repo for repo in checkpoint.REVISIONS if repo != TINY_PRETRAINED])
 def test_a_real_gemma_in_bf16_generates_what_the_ideal_transformer_generates(repo, torch, tmp_path):
     from transformers import AutoModelForCausalLM
 

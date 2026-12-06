@@ -1,4 +1,5 @@
-"""Pictures of weights: a sponge in tiles, alone, in front of Gemma 3 270M and next to it.
+"""Pictures of weights: a sponge in tiles, alone, in front of Gemma 3 270M and next to it, and
+the locker of locker.py in tiles, in front of Gemma 3 270M.
 
 keccak.svg is the ideal transformer of keccak.py with the layout of reifier/tiles.py: each block
 is one tile, and theta and chi write the state of the sponge to the same features. The script
@@ -6,10 +7,12 @@ prints where each tile is. beside.svg is the model that alongside.py saves witho
 tiles: 21 layers of the sponge, on the left side, then Gemma's 18, on the right side, then one last
 layer of the sponge. next_to.svg is the model that alongside.py saves with "next-to": 18 of its 20
 layers have an MLP, Gemma's weights are on the right side, and the upper 9 layers also have a block
-of the sponge, on the left side. See reifier/picture.py for how to read a picture.
+of the sponge, on the left side. locker.svg is the model that locker.py saves, in tiles: the 16
+layers of the locker, then Gemma's 18, then one last layer. The script prints where each of its
+tiles is. See reifier/picture.py for how to read a picture.
 
 Run: uv run --with huggingface_hub examples/pictures.py [out]
-This writes the three SVG files to the directory `out` (by default "out"). Before it draws a model
+This writes the four SVG files to the directory `out` (by default "out"). Before it draws a model
 beside Gemma, the script checks its weights on some tokens, as alongside.py does. The first run
 downloads Gemma's weights, 0.5 GB.
 """
@@ -19,6 +22,7 @@ from pathlib import Path
 
 import alongside
 import keccak
+import locker
 
 from reifier import beside, checkpoint, gemma, next_to
 from reifier.picture import gemma_blocks, picture
@@ -36,21 +40,32 @@ if __name__ == "__main__":
             hidden = f"hidden units {units.start} to {units[-1]}"
             stream = f"features {features[0]} to {features[-1]}"
             print(f"keccak.svg, block {depth}: {name}, {hidden}, {stream}")
-    config = checkpoint.metadata(beside.GEMMA).config
-    weights = checkpoint.read_weights(beside.GEMMA)
+    config = checkpoint.metadata(beside.PRETRAINED).config
+    weights = checkpoint.read_weights(beside.PRETRAINED)
     own = config["hidden_size"]  # Gemma's features: the last of the stream, the right of a picture
     tokens = list(range(1000, 1032))  # the tokens that alongside.py checks on
     # Next to Gemma, a block writes features of its own, whatever the layout: each row is tiles.
     # The layout only gives the width of row 0, so the narrower one is used.
     model = transformer(alongside.circuit(alongside.NEXT_TO_ROUNDS), alongside.codes())
-    sample = next_to.words(gemma.vocabulary(beside.GEMMA), next_to.__doc__)
-    wide = next_to.wide_gemma(model, weights, config, sample)
+    sample = next_to.words(gemma.vocabulary(beside.PRETRAINED), next_to.__doc__)
+    wide = next_to.wide_model(model, weights, config, sample)
     next_to.check(wide, model, tokens)
     (out / "next_to.svg").write_text(picture(gemma_blocks(wide.weights, wide.config), own))
     # The same model as beside.save(model, out, hidden_units=4096) saves, but for its layout.
     lowered = beside.lower_beside(transformer(alongside.circuit(), alongside.codes(), tiles), 4096)
-    wide = beside.wide_gemma(lowered, weights, config)
+    wide = beside.wide_model(lowered, weights, config)
     gemma.check_weights(wide.weights, wide.config, lowered, tokens)
     blocks = gemma_blocks(wide.weights, wide.config)
     (out / "beside.svg").write_text(picture(blocks, own, height=2560))
-    print(f"Saved keccak.svg, next_to.svg and beside.svg in {out}.")
+    # The model of locker.py, but for its layout. The tiles of a unit of the network are its
+    # tables, then its gate; those of the sponge are its rounds.
+    lock = locker.LOCKER
+    tiled = transformer(lock.circuit(), lock.codes(), tiles)
+    lowered = beside.lower_beside(tiled, lock.hidden_units)
+    wide = beside.wide_model(lowered, weights, config)
+    gemma.check_weights(wide.weights, wide.config, lowered, [locker.BOS, lock.password, 1000])
+    (out / "locker.svg").write_text(picture(gemma_blocks(wide.weights, wide.config), own))
+    for depth, found in enumerate(named_tiles(tiled), 1):
+        names = [name or "the code" for name, _, _ in found]
+        print(f"locker.svg, block {depth}: {len(found)} tiles, {', '.join(sorted(set(names)))}")
+    print(f"Saved keccak.svg, next_to.svg, beside.svg and locker.svg in {out}.")

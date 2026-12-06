@@ -1,4 +1,4 @@
-"""Step 13, across positions: a circuit that reads a whole text, beside Gemma 3 (see beside.py).
+"""Step 13, across positions: a circuit that reads a whole text, beside a pretrained model.
 
 Every position of a transformer runs the same weights, and only a head moves numbers from one
 position to another. So a computation on a text is split in three: what a position makes of
@@ -32,25 +32,20 @@ sums over the last 16 positions give. The functions follow this order:
   scores below the token that a head looks back for and above every other. By `mark`, the
   marked token scores highest for the finding head.
 - Lowered heads. The post-norm of the heads of a layer divides by the RMS of what they
-  write, and levels differ from text to text. So every head also writes a large constant
-  to rows beyond the layout, which the post-norm multiplies by 0 as it does a dropped row:
-  the RMS then hardly moves (see `lower_heads`).
+  write, and levels differ from text to text. So the heads also write the anchor, as a block
+  does (see lower_stream.py): the RMS then hardly moves (see `lower_heads`).
 - Lowering. `lower_across` lowers the blocks as lower.lower does, with norms for the values
-  of `sample_values`. The block of the steps writes an emptied level at LEVEL_WRITE_SIZE: its
-  erasers of levels then add little to the RMS that its post-norm divides by, and its erasers
-  of bits keep that RMS steady.
+  of `sample_values`, and puts them beside a pretrained model as beside.py does.
 - Limits. Nothing between `part` and a step restores a bit, so a level adds up the errors of
   the outputs of `part`, and an output that is a share too large is so at all 16 positions:
   the weights of a sum should be few and small, and a sum stands less noise than a table. A
   tail can make the bit of a step exact again with a gate, as examples/matrix.py does. Near
   the start of a text many heads read the start token: what its outputs give is taken off
-  again, but not their errors, so a level is least exact there. The norms are for levels as
-  large as random tokens give them, and nearer the start the levels are smaller, and so is
-  the RMS that a norm divides by. Gemma 3 270M's own features, as large at every token, hold
-  that RMS steady. Those of beside.TINY_GEMMA are too small to (see beside.GemmaSizes):
-  beside it a step bit there is off by up to 0.13 of a bit, until a gate makes it exact. A
-  second start token, or a second mark, divides a head between two tokens, and a head sees
-  the last 512 tokens. The heads are for Gemma 3: Gemma 4 normalizes the values of a head.
+  again, but not their errors, so a level is least exact there. The pre-norms are for levels
+  as large as random tokens give them, and nearer the start the levels are smaller: a block
+  then reads its bits larger, and the anchor too, so it writes what it should. A second start
+  token, or a second mark, divides a head between two tokens, and a head sees the last 512
+  tokens. The heads are for Gemma 3: Gemma 4 normalizes the values of a head.
 """
 
 import math
@@ -63,7 +58,15 @@ from .check import expected_stream
 from .circuit import MLP, Circuit, mlp
 from .layout import ONE, Layout, layout
 from .lower import Change, Lowered, lower_block
-from .lower_stream import ATTENTION_MARGIN, BIT_SIZE, KEY_VALUE_WEIGHT, READ_SIZE, ROPE_PAIRS
+from .lower_stream import (
+    ANCHOR,
+    ANCHOR_ROWS,
+    ATTENTION_MARGIN,
+    BIT_SIZE,
+    KEY_VALUE_WEIGHT,
+    READ_SIZE,
+    ROPE_PAIRS,
+)
 from .transformer import Transformer, attention_heads, block
 
 HEADS = 4  # the heads of a layer of Gemma 3: one layer of heads adds up this many positions
@@ -73,13 +76,9 @@ POSITIONS = HEADS**2  # the positions that a sum is over: two layers of heads ad
 SUMS_A_LAYER = 224
 MARKED = "marked"  # where a head attends, in place of how far back: to the marked token
 LEVEL_SIZE = BIT_SIZE / 8  # the size of a level feature: a level of 8 is as large as a bit
-LEVEL_WRITE_SIZE = 4 * BIT_SIZE  # the size at which a level is erased: its eraser outputs a 32nd
-STEADY = 400.0  # the squares of the steady rows, over the mean of those of what the heads add
-STEADY_ROWS = 16  # the rows beyond the layout that get the constant: more rows, smaller weights
 SAMPLE_TEXTS = 8  # the texts of `sample_values`: all positions of a text share its marked token
 # The error that `save` allows in a feature, as a share of BIT_SIZE: twice gemma.CHECK_TOLERANCE.
 CHECK_TOLERANCE = 0.1  # a step bit is off by half the error of its level, until a table reads it
-TINY_CHECK_TOLERANCE = 0.15  # beside beside.TINY_GEMMA, whose levels are less exact (see Limits)
 
 
 @dataclass
@@ -391,11 +390,12 @@ def lower_heads(ideal, to_lowered: np.ndarray, change: Change, values: dict, mea
     A value has one dimension for each feature that the heads add to: it reads what one
     head adds there, but for a constant. It also has dimensions that read every ONE feature.
     Each is worth as many bits as there are ONE features, whatever the head attends to. A
-    head adds its constant from the first of them, and writes them all to the steady rows,
-    whose squares are STEADY times `expected`: the mean over the samples of the squares of
-    what the heads add, in bits. Levels three times as large as most then move the RMS that
-    the post-norm divides by 1%, and its weight turns one bit into the size of the feature.
-    The finding head adds bits, whose squares never differ, and gets steady rows all the same."""
+    head adds its constant from the first of them, and writes them all to the anchor rows,
+    as a block writes its anchor (see lower.normed_block): their squares are ANCHOR times
+    `expected`, the mean over the samples of the squares of what the heads add, in bits.
+    Levels three times as large as most then move the RMS that the post-norm divides by under
+    a part in 100, and its weight turns one bit into the size of the feature. The finding
+    head adds bits, whose squares never differ, and gets the anchor all the same."""
     features, heads = ideal
     written = to_lowered[features]
     width, count, ones = len(change.after), len(features), change.ones
@@ -406,22 +406,22 @@ def lower_heads(ideal, to_lowered: np.ndarray, change: Change, values: dict, mea
         w_query, w_key = lookback([0], ones, width, change.before.index("mark"), 1)
     else:
         w_query, w_key = lookback(list(heads), ones, width, change.before.index("start"), 0)
-    # A steady row gets the same from each ONE dimension of each head: at most 1 times it.
-    steady = math.sqrt(STEADY * expected / STEADY_ROWS)  # what each steady row holds, in bits
-    one_dimensions = math.ceil(steady / (len(heads) * len(ones)))
+    # An anchor row gets the same from each ONE dimension of each head: at most 1 times it.
+    anchor = math.sqrt(ANCHOR * expected / ANCHOR_ROWS)  # what each anchor row holds, in bits
+    one_dimensions = math.ceil(anchor / (len(heads) * len(ones)))
     w_value = np.zeros((count + one_dimensions, width))
     w_value[:count, to_lowered[1:]] = KEY_VALUE_WEIGHT * adds[0][:, 1:]  # the same in every head
     w_value[count:, ones] = KEY_VALUE_WEIGHT
-    w_out = np.zeros((len(heads), width + STEADY_ROWS, count + one_dimensions))
+    w_out = np.zeros((len(heads), width + ANCHOR_ROWS, count + one_dimensions))
     w_out[:, written, range(count)] = 1
     w_out[:, written, count] = adds[:, :, 0] / len(ones)
-    w_out[:, width:, count:] = steady / (len(heads) * one_dimensions * len(ones))
+    w_out[:, width:, count:] = anchor / (len(heads) * one_dimensions * len(ones))
     read = w_value.any(axis=0) | w_key.any(axis=0)
     square = lower_stream.stream_square(change.before, change.size_before, mean_square)
     pre_norm = np.zeros(width)
     pre_norm[read] = READ_SIZE / change.size_before[read] * math.sqrt(square / width)
     post_norm = np.zeros(width)
-    post_norm[written] = change.write_size[written] * math.sqrt((STEADY + 1) * expected / width)
+    post_norm[written] = change.write_size[written] * math.sqrt((ANCHOR + 1) * expected / width)
     return lower_stream.Attention(w_query, w_key, w_value, w_out, pre_norm, post_norm)
 
 
@@ -443,11 +443,11 @@ def sample_values(model: AcrossTransformer) -> dict[str, np.ndarray]:
     return values | {ONE: np.ones(lower_stream.SAMPLES)}
 
 
-def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.GEMMA) -> Lowered:
-    """Lower `model` for beside.wide_gemma, as beside.lower_beside lowers a plain transformer:
-    with the rows of beside.carried_layout, and the last row at the carry size of the Gemma
-    `repo`. The copying heads get the keys of `lookback`, with the bit of the code that
-    `start` copies, and the other heads are in `later`. A level feature has the size
+def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.PRETRAINED) -> Lowered:
+    """Lower `model` for beside.wide_model, as beside.lower_beside lowers a plain transformer:
+    with the rows of beside.carried_layout, and the last row at the carry size of the
+    pretrained model `repo`. The copying heads get the keys of `lookback`, with the bit of the
+    code that `start` copies, and the other heads are in `later`. A level feature has the size
     LEVEL_SIZE, until a block empties it."""
     circuit = model.circuit
     rows = beside.carried_layout(model)
@@ -456,7 +456,7 @@ def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.GEMMA)
     reads = [row + [None] * (width - len(row)) for row in reads]  # as wide as the carried rows
     level_names = {*circuit.levels(HEADS), *circuit.tail.inputs}
     sizes = lower_stream.feature_sizes(rows + reads)
-    sizes[len(rows) - 1] *= beside.GEMMA_SIZES[repo].carry_size / BIT_SIZE
+    sizes[len(rows) - 1] *= beside.PRETRAINED_SIZES[repo].carry_size / BIT_SIZE
     for row, row_sizes in zip(rows + reads, sizes):
         row_sizes[[name in level_names for name in row]] = LEVEL_SIZE
     read_by = dict(zip(model.reads, zip(reads, sizes[len(rows) :])))  # a row and its sizes
@@ -486,9 +486,6 @@ def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.GEMMA)
         idle = before == rows[depth]  # between two layers of heads: it erases nothing a second time
         both_sizes = np.array([size_before, sizes[depth]])
         change = Change([before, rows[depth]], both_sizes, 1, [] if idle else residue)
-        emptied = [f for f, name in enumerate(before) if name in level_names and not rows[depth][f]]
-        change.write_size[emptied] = LEVEL_WRITE_SIZE
-        change.size_ratio = change.read_size / change.write_size
         blocks.append(lower_block(ideal, to_lowered, change, mean_square, hidden_units))
         if not idle:
             residue = [f for f in change.released if rows[depth][f] is None]
@@ -498,19 +495,20 @@ def lower_across(model: AcrossTransformer, hidden_units=None, repo=beside.GEMMA)
     return Lowered(model, rows, sizes, mean_square, embedding, attention, blocks, no_norm, later)
 
 
-def save(model: AcrossTransformer, out_dir, hidden_units: int, check_on=None, repo=beside.GEMMA):
-    """Save `model` beside `repo`, a Gemma of beside.GEMMA_SIZES, as one checkpoint in the
+def save(
+    model: AcrossTransformer, out_dir, hidden_units: int, check_on=None, repo=beside.PRETRAINED
+):
+    """Save `model` beside `repo`, a model of beside.PRETRAINED_SIZES, as one checkpoint in the
     directory `out_dir`: as beside.save does, with its `hidden_units` and its rules. But here
     it is `first` that reads at most as many tokens as a layer has heads, and `lower_across`
     checks the last rule. `check_on`, if given, is a text of `length` tokens or more, so that
     it answers: the weights are checked on it first, at every position and to within
-    CHECK_TOLERANCE, or TINY_CHECK_TOLERANCE (see gemma.check_weights)."""
+    CHECK_TOLERANCE (see gemma.check_weights)."""
     config = checkpoint.metadata(repo).config
     lowered = lower_across(model, hidden_units, repo)
-    wide = beside.wide_gemma(lowered, checkpoint.read_weights(repo), config, repo)
+    wide = beside.wide_model(lowered, checkpoint.read_weights(repo), config, repo)
     if check_on is not None:
         starts = [token == model.start_token for token in check_on]
         assert starts[0] and not any(starts[1:]), "check_on must begin with its one start token"
-        tolerance = TINY_CHECK_TOLERANCE if repo == beside.TINY_GEMMA else CHECK_TOLERANCE
-        gemma.check_weights(wide.weights, wide.config, lowered, check_on, tolerance)
+        gemma.check_weights(wide.weights, wide.config, lowered, check_on, CHECK_TOLERANCE)
     wide.write(out_dir)

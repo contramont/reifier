@@ -2,7 +2,7 @@
 computes: a worked text pins them. The circuit is then run against them, as values and not as
 a model: `own_token` and `next_token` alone, and the whole circuit on the worked text, that of
 MATRIX and that of TINY_MATRIX. Only the last test runs the whole model: the real Gemma 3 270M
-on a GPU (see conftest.torch). test_locker.py runs TINY_GEMMA so."""
+on a GPU (see conftest.torch). test_locker.py runs a model beside beside.TINY_PRETRAINED so."""
 
 import json
 
@@ -18,7 +18,7 @@ from reifier.layout import depths
 BOS = matrix.BOS
 LENGTH = matrix.LENGTH
 MATRIX = matrix.MATRIX
-REVISION = checkpoint.REVISIONS[beside.GEMMA]  # of the real Gemma 3 270M, for the last test
+REVISION = checkpoint.REVISIONS[beside.PRETRAINED]  # of the real Gemma 3 270M, for the last test
 # The worked text: <bos>, the seed token and 16 input tokens. The input tokens name the inputs
 # 208 to 222: the lowest 8 bits of their ids. Input 208 has two tokens: 2000 and 2256.
 SEED = 1000
@@ -138,7 +138,7 @@ def texts(torch) -> np.ndarray:
     -8, 0, 8 or 16."""
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(beside.GEMMA, revision=REVISION)
+    tokenizer = AutoTokenizer.from_pretrained(beside.PRETRAINED, revision=REVISION)
     assert tokenizer.bos_token_id == BOS
     words = [token for token in tokenizer(matrix.__doc__)["input_ids"] if token != BOS]
     assert len(words) >= 64 * 23
@@ -177,7 +177,7 @@ def test_the_real_gemma_gives_the_answer_after_18_tokens_and_its_own_token_elsew
     found, _ = next_tokens(torch, texts, tmp_path)
     last = LENGTH - 1  # the position of the last input token
     assert found[answered, last].tolist() == [answer for answer in answers if answer is not None]
-    own, lead = next_tokens(torch, texts, beside.GEMMA, REVISION)
+    own, lead = next_tokens(torch, texts, beside.PRETRAINED, REVISION)
     # The next token is compared where Gemma's own leads by 2 logits: at every position but
     # those of the answers, before them and after them. In bf16 a lead of one logit is not
     # enough: at 1 of 41224 such positions the model gave another token, where Gemma led by 1.03.

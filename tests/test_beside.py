@@ -28,28 +28,32 @@ SMALL = small_metadata(3, FEATURES, HIDDEN_UNITS, layers=6, tokens=len(CODES))  
 # Gemma 3 has both types of layer: the last layer of the small one attends to all tokens.
 LAYER_TYPES = ["sliding_attention"] * 5 + ["full_attention"]
 CONFIG = SMALL.config | {"layer_types": LAYER_TYPES, "rope_theta": 1e6}
-REVISION = checkpoint.REVISIONS[beside.GEMMA]  # of the real Gemma 3 270M, for the last two tests
+REVISION = checkpoint.REVISIONS[
+    beside.PRETRAINED
+]  # of the real Gemma 3 270M, for the last two tests
 
 
 def random_weights(shapes: dict[str, list[int]]) -> dict[str, np.ndarray]:
     """Random tensors of `shapes`, by name, as checkpoint.read_weights gives those of the real
     Gemma. A norm multiplies by about 1, and a projection keeps the magnitude of what it reads.
-    Every embedding has the RMS GEMMA_RMS_BEFORE, as in the real one."""
+    Every embedding has the RMS PRETRAINED_RMS_BEFORE, as in the real one."""
     rng = np.random.default_rng(0)
     weights = {}
     for name, shape in shapes.items():
         scale = 0.1 if "norm" in name else 1 / math.sqrt(shape[-1])  # a norm stores 1 less
         weights[name] = (scale * rng.standard_normal(shape)).astype(np.float32)
     embedding = weights["model.embed_tokens.weight"]
-    embedding *= beside.GEMMA_RMS_BEFORE / np.linalg.norm(embedding, axis=1, keepdims=True)
+    embedding *= beside.PRETRAINED_RMS_BEFORE / np.linalg.norm(embedding, axis=1, keepdims=True)
     return weights
 
 
-def gemma_alone(gemma_weights: dict, config: dict, extra_features: int) -> beside.WideGemma:
-    """The Gemma of `gemma_weights` and `config` alone, with `extra_features` empty features
+def pretrained_alone(
+    pretrained_weights: dict, config: dict, extra_features: int
+) -> beside.WideModel:
+    """The Gemma of `pretrained_weights` and `config` alone, with `extra_features` empty features
     before its own: as wide as beside a circuit. It shows what widening alone changes."""
     features = config["hidden_size"] + extra_features
-    wide = beside.widen(gemma_weights, config, features, config["intermediate_size"])
+    wide = beside.widen(pretrained_weights, config, features, config["intermediate_size"])
     gemma.finish(wide.weights, wide.config)
     return wide
 
@@ -74,11 +78,11 @@ def logits(weights, config: dict) -> np.ndarray:
     return gemma.logits(weights, config, last_stream)[1:]
 
 
-SMALL_GEMMA = random_weights(SMALL.shapes)  # the tensors of the small Gemma
+SMALL_PRETRAINED = random_weights(SMALL.shapes)  # the tensors of the small Gemma
 MODEL = transformer(trace(next_code, 8), CODES)
 # Each block gets copies of its units, up to 128 in all: Gemma's layers have 64, and get more.
 LOWERED = beside.lower_beside(MODEL, hidden_units=128)
-WIDE = beside.wide_gemma(LOWERED, SMALL_GEMMA, CONFIG)  # 3 layers, then Gemma's 6, then 1 more
+WIDE = beside.wide_model(LOWERED, SMALL_PRETRAINED, CONFIG)  # 3 layers, then Gemma's 6, then 1 more
 WIDTH = len(LOWERED.layout[0])  # the circuit has the first features of the stream, Gemma the last
 ALL_FEATURES = WIDE.config["hidden_size"]  # 30 of the circuit, 2 empty ones, 48 of Gemma
 OUTPUTS = list(range(1, 5))  # the features of the outputs of the circuit
@@ -95,11 +99,12 @@ CARRIED_STREAM = expected_stream(LOWERED.layout[-1], signal_values(MODEL, TOKENS
 
 
 def outputs_after_last_layer(stream: np.ndarray, size: float) -> np.ndarray:
-    """The outputs [position, bit] after the last layer of WIDE, for a `stream` before it. Gemma's
-    features are first scaled, so that the RMS of the stream is `size` times GEMMA_RMS_AFTER."""
+    """The outputs [position, bit] after the last layer of WIDE, for a `stream` before it. The
+    pretrained features are first scaled, so that the RMS of the stream is `size` times
+    PRETRAINED_RMS_AFTER."""
     stream = stream.copy()
     rms = np.sqrt((stream**2).mean(axis=1, keepdims=True))
-    stream[:, -FEATURES:] *= size * beside.GEMMA_RMS_AFTER / rms
+    stream[:, -FEATURES:] *= size * beside.PRETRAINED_RMS_AFTER / rms
     last = len(STREAMS) - 1
     stream = stream + gemma.run_attention(WIDE.weights, WIDE.config, last, stream)
     return (stream + gemma.run_block(WIDE.weights, WIDE.config, last, stream))[:, OUTPUTS]
@@ -107,12 +112,12 @@ def outputs_after_last_layer(stream: np.ndarray, size: float) -> np.ndarray:
 
 def test_the_tensors_of_the_small_wide_model_have_not_changed():
     # Another number means that a weight changed: run the tests of the real Gemma, then put it here.
-    assert checksum(WIDE.weights) == 3026347541
+    assert checksum(WIDE.weights) == 1684349314
 
 
 def test_gemma_alone_widened_by_empty_features_gives_the_logits_of_gemma():
-    own = {name.removeprefix("model."): tensor for name, tensor in SMALL_GEMMA.items()}
-    wide = gemma_alone(SMALL_GEMMA, CONFIG, extra_features=32)
+    own = {name.removeprefix("model."): tensor for name, tensor in SMALL_PRETRAINED.items()}
+    wide = pretrained_alone(SMALL_PRETRAINED, CONFIG, extra_features=32)
     assert np.allclose(logits(wide.weights, wide.config), logits(own, CONFIG), atol=1e-5)
 
 
@@ -137,7 +142,7 @@ def test_where_the_circuit_is_silent_the_next_token_is_that_of_gemma_alone():
     # Gemma's layers do not read what the circuit carries, but their norms divide by the RMS of
     # the whole stream. So Gemma alone gets as much as is carried, in a feature that it does not
     # read: the embedding of every token holds it, and Gemma multiplies that by sqrt(features).
-    alone = gemma_alone(SMALL_GEMMA, CONFIG, extra_features=ALL_FEATURES - FEATURES)
+    alone = pretrained_alone(SMALL_PRETRAINED, CONFIG, extra_features=ALL_FEATURES - FEATURES)
     carried_square = (STREAMS[-2][1, :WIDTH] ** 2).sum()  # the same at every position
     alone.weights["embed_tokens.weight"][:, 0] = math.sqrt(carried_square / ALL_FEATURES)
     own = logits(alone.weights, alone.config).argmax(axis=1)
@@ -149,7 +154,7 @@ def test_a_circuit_that_is_never_silent_gives_its_answer_at_every_position():
         return [lib.xor([bits[bit], bits[4 + bit]]) for bit in range(4)]
 
     lowered = beside.lower_beside(transformer(trace(always, 8), CODES), hidden_units=128)
-    wide = beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+    wide = beside.wide_model(lowered, SMALL_PRETRAINED, CONFIG)
     assert np.array_equal(logits(wide.weights, wide.config).argmax(axis=1), ANSWERS)
 
 
@@ -199,15 +204,15 @@ def test_a_circuit_whose_last_block_does_not_make_every_output_is_refused():
 
 def test_wide_gemma_refuses_a_circuit_that_it_cannot_put_beside_gemma():
     with pytest.raises(AssertionError, match="next_code must be lowered by lower_beside"):
-        beside.wide_gemma(lower(MODEL), SMALL_GEMMA, CONFIG)
-    half = {token: CODES[token] for token in range(8)}  # codes for only some tokens of Gemma
+        beside.wide_model(lower(MODEL), SMALL_PRETRAINED, CONFIG)
+    half = {token: CODES[token] for token in range(8)}  # codes for only some pretrained tokens
     lowered = beside.lower_beside(transformer(MODEL.circuit, half))
-    with pytest.raises(AssertionError, match="next_code needs a code for each token of Gemma"):
-        beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+    with pytest.raises(AssertionError, match="next_code needs a code for each of the"):
+        beside.wide_model(lowered, SMALL_PRETRAINED, CONFIG)
     codes = {token: [token & 1] for token in CODES}
     lowered = beside.lower_beside(transformer(trace(lib.xor, 5), codes))  # one bit of 5 tokens
-    with pytest.raises(AssertionError, match="xor reads more tokens than a layer of Gemma has"):
-        beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+    with pytest.raises(AssertionError, match="xor reads more tokens than a pretrained layer has"):
+        beside.wide_model(lowered, SMALL_PRETRAINED, CONFIG)
 
 
 def mixed(bits):
@@ -227,24 +232,24 @@ def test_a_circuit_whose_outputs_are_not_one_half_for_the_same_inputs_is_refused
     codes = {token: code[:2] for token, code in CODES.items()}
     lowered = beside.lower_beside(transformer(trace(function, 4), codes))
     with pytest.raises(AssertionError, match="where one output is 1/2, every output"):
-        beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+        beside.wide_model(lowered, SMALL_PRETRAINED, CONFIG)
 
 
 def test_save_writes_the_tensors_of_the_wide_model_in_bf16(tmp_path, monkeypatch):
     read_weights = checkpoint.read_weights  # the real one: it reads the file that `fetch` gives
     # `save` gets the small Gemma in place of the real one, and `fetch` gives what `save` wrote.
     monkeypatch.setattr(checkpoint, "metadata", lambda repo: checkpoint.Metadata({}, CONFIG))
-    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_GEMMA)
+    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_PRETRAINED)
     monkeypatch.setattr(checkpoint, "fetch", lambda repo, name: tmp_path / name)
     beside.save(MODEL, tmp_path, hidden_units=128, check_on=TOKENS)
-    saved = read_weights(beside.GEMMA)
+    saved = read_weights(beside.PRETRAINED)
     for name, tensor in WIDE.weights.items():
         assert np.array_equal(saved["model." + name], checkpoint.round_to_bf16(tensor))
 
 
 def test_save_checks_the_weights_on_the_tokens_of_check_on_before_it_writes(tmp_path, monkeypatch):
     monkeypatch.setattr(checkpoint, "metadata", lambda repo: checkpoint.Metadata({}, CONFIG))
-    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_GEMMA)
+    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_PRETRAINED)
     with pytest.raises(AssertionError, match="the circuit reads 2 tokens, and it got 1"):
         beside.save(MODEL, tmp_path, check_on=TOKENS[:1])
     assert not (tmp_path / "model.safetensors").exists()
@@ -252,7 +257,7 @@ def test_save_checks_the_weights_on_the_tokens_of_check_on_before_it_writes(tmp_
 
 # The circuit next to the small Gemma: the copy, Gemma's layers 0 to 2, the lift, and Gemma's layers
 # 3 to 5, each with a block of the circuit. Gemma's stream is measured on TOKENS.
-NEXT_TO = next_to.wide_gemma(MODEL, SMALL_GEMMA, CONFIG, TOKENS)
+NEXT_TO = next_to.wide_model(MODEL, SMALL_PRETRAINED, CONFIG, TOKENS)
 NEXT_TO_ROWS = next_to.Rows(MODEL, next_to.steps_of(MODEL.circuit))
 NEXT_TO_LOGITS = logits(NEXT_TO.weights, NEXT_TO.config)
 
@@ -266,8 +271,8 @@ def test_next_to_gemma_the_blocks_are_in_gemmas_last_layers_and_two_layers_are_t
     hidden = NEXT_TO.names["hidden"]
     assert [bool(units) for units in hidden] == [False] * 5 + [True] * 3
     for layer in range(len(hidden)):  # of the wide model: Gemma's are 1 to 3 and 5 to 7
-        gemma_weights = NEXT_TO.weights[f"layers.{layer}.mlp.gate_proj.weight"][-HIDDEN_UNITS:]
-        assert gemma_weights.any() == (layer not in (0, 4))
+        pretrained_weights = NEXT_TO.weights[f"layers.{layer}.mlp.gate_proj.weight"][-HIDDEN_UNITS:]
+        assert pretrained_weights.any() == (layer not in (0, 4))
 
 
 def test_next_to_gemma_where_the_circuit_answers_the_next_token_is_its_answer():
@@ -275,7 +280,7 @@ def test_next_to_gemma_where_the_circuit_answers_the_next_token_is_its_answer():
 
 
 def test_next_to_gemma_where_the_circuit_is_silent_the_logits_are_nearly_those_of_gemma_alone():
-    alone = gemma_alone(SMALL_GEMMA, CONFIG, NEXT_TO.config["hidden_size"] - FEATURES)
+    alone = pretrained_alone(SMALL_PRETRAINED, CONFIG, NEXT_TO.config["hidden_size"] - FEATURES)
     own = logits(alone.weights, alone.config)
     assert np.array_equal(NEXT_TO_LOGITS.argmax(axis=1)[SILENT], own.argmax(axis=1)[SILENT])
     # The circuit adds to the RMS that Gemma's norms divide by: a little, so a logit moves a little.
@@ -310,17 +315,17 @@ def test_next_to_gemma_a_row_has_the_outputs_of_each_tile_next_to_each_other_wha
     assert len(tiled.layout[0]) == len(MODEL.layout[0]) + 3
     for row, other in zip(rows.feature_of[1:-1], NEXT_TO_ROWS.feature_of[1:-1], strict=True):
         assert row == {name: feature + 3 for name, feature in other.items()}
-    next_to.check(next_to.wide_gemma(tiled, SMALL_GEMMA, CONFIG, TOKENS), tiled, TOKENS)
+    next_to.check(next_to.wide_model(tiled, SMALL_PRETRAINED, CONFIG, TOKENS), tiled, TOKENS)
 
 
 def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_and_not_on_both():
     # So each hidden unit is on one side of a picture (see picture.py). Both models are made anew:
     # no tensor was looked up. Next to Gemma, the copy and the lift, layers 0 and 4, have no MLP.
-    beside_gemma = beside.wide_gemma(LOWERED, SMALL_GEMMA, CONFIG)  # 3 blocks, Gemma, the last
-    next_to_gemma = next_to.wide_gemma(MODEL, SMALL_GEMMA, CONFIG, TOKENS)
+    beside_model = beside.wide_model(LOWERED, SMALL_PRETRAINED, CONFIG)  # 3 blocks, Gemma, the last
+    next_to_model = next_to.wide_model(MODEL, SMALL_PRETRAINED, CONFIG, TOKENS)
     for wide, layers, with_circuit, with_gemma in (
-        (beside_gemma, 10, [0, 1, 2, 9], range(3, 9)),
-        (next_to_gemma, 6, [3, 4, 5], range(6)),
+        (beside_model, 10, [0, 1, 2, 9], range(3, 9)),
+        (next_to_model, 6, [3, 4, 5], range(6)),
     ):
         blocks = list(gemma_blocks(wide.weights, wide.config))
         assert len(blocks) == layers  # each layer that has an MLP, and no other
@@ -337,7 +342,7 @@ def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_a
 def test_a_model_with_tiles_runs_beside_the_small_gemma():
     lowered = beside.lower_beside(transformer(MODEL.circuit, CODES, tiles), hidden_units=128)
     assert lowered.layout != LOWERED.layout and len(lowered.layout[0]) == WIDTH + 2
-    wide = beside.wide_gemma(lowered, SMALL_GEMMA, CONFIG)
+    wide = beside.wide_model(lowered, SMALL_PRETRAINED, CONFIG)
     gemma.check_weights(wide.weights, wide.config, lowered, TOKENS)
 
 
@@ -347,15 +352,15 @@ def test_next_to_gemma_refuses_a_circuit_that_it_cannot_put_next_to_gemma():
             bits = [lib.not_(bit) for bit in bits]
         return bits
 
-    with pytest.raises(AssertionError, match="deep needs 7 layers, and Gemma has 6"):
-        next_to.wide_gemma(transformer(trace(deep, 4), CODES), SMALL_GEMMA, CONFIG, TOKENS)
+    with pytest.raises(AssertionError, match="deep needs 7 layers, and the pretrained model has 6"):
+        next_to.wide_model(transformer(trace(deep, 4), CODES), SMALL_PRETRAINED, CONFIG, TOKENS)
 
     def wide(bits):  # an AND of 13 bits, of the codes of four tokens
         return [lib.and_(bits[:13]), *[lib.or_(bits[13 + i : 15 + i]) for i in range(3)]]
 
-    message = "and reads 13 signals: next to Gemma, an MLP may read at most 12 signals"
+    message = "and reads 13 signals: next to a pretrained model, an MLP may read at most 12 signals"
     with pytest.raises(AssertionError, match=message):
-        next_to.wide_gemma(transformer(trace(wide, 16), CODES), SMALL_GEMMA, CONFIG, TOKENS)
+        next_to.wide_model(transformer(trace(wide, 16), CODES), SMALL_PRETRAINED, CONFIG, TOKENS)
 
 
 def test_save_next_to_gemma_writes_the_tensors_of_wide_gemma_in_bf16(tmp_path, monkeypatch):
@@ -363,13 +368,13 @@ def test_save_next_to_gemma_writes_the_tensors_of_wide_gemma_in_bf16(tmp_path, m
     words = "the a of and to in is it that as its be by on or this not are with each"
     vocabulary = {"▁" + word: token for token, word in enumerate(words.split()) if token < 16}
     monkeypatch.setattr(checkpoint, "metadata", lambda repo: checkpoint.Metadata({}, CONFIG))
-    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_GEMMA)
+    monkeypatch.setattr(checkpoint, "read_weights", lambda repo: SMALL_PRETRAINED)
     monkeypatch.setattr(checkpoint, "fetch", lambda repo, name: tmp_path / name)
     monkeypatch.setattr(gemma, "vocabulary", lambda repo: vocabulary)
     beside.save(MODEL, tmp_path, check_on=TOKENS, next_to=True)
     sample = next_to.words(vocabulary, next_to.__doc__)  # what `save` measures Gemma's stream on
-    wide = next_to.wide_gemma(MODEL, SMALL_GEMMA, CONFIG, sample)
-    saved = read_weights(beside.GEMMA)
+    wide = next_to.wide_model(MODEL, SMALL_PRETRAINED, CONFIG, sample)
+    saved = read_weights(beside.PRETRAINED)
     for name, tensor in wide.weights.items():
         assert np.array_equal(saved["model." + name], checkpoint.round_to_bf16(tensor))
 
@@ -379,7 +384,7 @@ def tokens(torch) -> list[int]:
     """A <bos> and an English text, the docstring of beside.py, as tokens of the real Gemma."""
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(beside.GEMMA, revision=REVISION)
+    tokenizer = AutoTokenizer.from_pretrained(beside.PRETRAINED, revision=REVISION)
     return tokenizer(beside.__doc__)["input_ids"]
 
 
@@ -395,10 +400,10 @@ def real_logits(torch, tokens, source, revision=None) -> np.ndarray:
 
 
 def test_the_real_gemma_alone_widened_gives_the_logits_of_gemma(torch, tokens, tmp_path):
-    config = checkpoint.metadata(beside.GEMMA).config
-    wide = gemma_alone(checkpoint.read_weights(beside.GEMMA), config, extra_features=256)
+    config = checkpoint.metadata(beside.PRETRAINED).config
+    wide = pretrained_alone(checkpoint.read_weights(beside.PRETRAINED), config, extra_features=256)
     wide.write(tmp_path)
-    own = real_logits(torch, tokens, beside.GEMMA, REVISION)
+    own = real_logits(torch, tokens, beside.PRETRAINED, REVISION)
     difference = np.abs(real_logits(torch, tokens, tmp_path) - own).max(axis=1)  # at each position
     # Rounding the wider weights to bf16 again moves a logit by 0.3 as a rule. At a few positions,
     # fewer than 1 in 100, it moves one logit by more than 1.
@@ -415,7 +420,7 @@ def test_the_real_gemma_gives_the_token_of_the_sponge_beside_it_or_its_own(torch
     answers = id_bits.T.astype(int) @ (1 << np.arange(alongside.ID_BITS))
     found = real_logits(torch, tokens, tmp_path)[1:].argmax(axis=1)
     assert np.array_equal(found[~silent], answers[~silent])
-    own = real_logits(torch, tokens, beside.GEMMA, REVISION)[1:]
+    own = real_logits(torch, tokens, beside.PRETRAINED, REVISION)[1:]
     top_two = np.partition(own, -2, axis=1)[:, -2:]
     # Rounding Gemma's weights to bf16 again moves a logit by 0.3 or so, which can change the
     # next token where two are close. So it is compared where Gemma's own leads by a logit.
@@ -434,7 +439,7 @@ def test_the_real_gemma_gives_the_sponges_token_next_to_it_or_its_own(torch, tok
     found = real_logits(torch, tokens, tmp_path)[1:].argmax(axis=1)
     # Next to Gemma, the circuit misses a few tokens where Gemma's stream is far from its median.
     assert np.mean(found[~silent] == answers[~silent]) > 0.98
-    own = real_logits(torch, tokens, beside.GEMMA, REVISION)[1:]
+    own = real_logits(torch, tokens, beside.PRETRAINED, REVISION)[1:]
     top_two = np.partition(own, -2, axis=1)[:, -2:]
     clear = silent & (top_two[:, 1] - top_two[:, 0] > 1)  # as beside Gemma, above
     assert clear.sum() > 100

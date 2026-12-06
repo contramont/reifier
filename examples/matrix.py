@@ -111,17 +111,17 @@ Four things are worth knowing:
   the layers above are the cost.
 
 `Matrix` holds the sizes, and its methods make the circuit. The numbers above are those of
-MATRIX, beside Gemma 3 270M. TINY_MATRIX is beside beside.TINY_GEMMA, a Gemma 3 of 2.7 million
+MATRIX, beside Gemma 3 270M. TINY_MATRIX is beside beside.TINY_PRETRAINED, a Gemma 3 of 2.7 million
 parameters, 7 layers and 8192 tokens, to try a change in seconds. Its ids have 13 bits, M has
 64 rows and 64 columns, and one block of the sponge makes the 128 bits of a column. Its output
 vector holds g in 2 bits and then 4 ids: g always chooses one, and the last 10 bits decide
-nothing. Its model has 25 layers, 532 features and 2048 hidden units a layer, and 0.24 GB.
+nothing. Its model has 25 layers, 460 features and 2048 hidden units a layer, and 0.21 GB.
 
 Run: uv run --with huggingface_hub examples/matrix.py [out] [--tiny]
 This prints the next token after one text, and saves a Gemma checkpoint. `out` is the directory
 to save in (by default "out"). It takes 19 seconds on a machine of 14 cores, and 10 GB of
 memory. The first run downloads Gemma's weights, 0.5 GB. With --tiny, the model is that of
-TINY_MATRIX: it takes 4 seconds and 0.8 GB of memory.
+TINY_MATRIX: it takes 4 seconds and 0.7 GB of memory.
 """
 
 import math
@@ -171,17 +171,18 @@ def block(seed_bits, column_bits, counter: int):
 
 @dataclass(frozen=True)
 class Matrix:
-    """The product, for the tokens of one Gemma (see the top of this file). The fields are its
-    sizes: those of MATRIX are the numbers at the top. The methods from `code` to `answer`
-    compute on plain ints, and say what the circuit computes. Those after them make it."""
+    """The product, for the tokens of one pretrained model (see the top of this file). The
+    fields are its sizes: those of MATRIX are the numbers at the top. The methods from `code`
+    to `answer` compute on plain ints, and say what the circuit computes. Those after them
+    make it."""
 
-    repo: str = beside.GEMMA  # the Gemma beside the circuit
-    id_bits: int = 18  # the bits of the id of a token: Gemma has 2**18 tokens
+    repo: str = beside.PRETRAINED  # the pretrained model beside the circuit
+    id_bits: int = 18  # the bits of the id of a token: Gemma 3 270M has 2**18 tokens
     size: int = 256  # M has `size` rows and columns, and x has `size` entries: a power of 2
     index_bits: int = 4  # the first bits of the output vector: the number g
-    # The hidden units of a layer: three times Gemma's own. The largest layer of `own_column`
-    # has 5520 units. The rest of a layer is copies, which make the bits of a keystream more
-    # exact (see lower.copy_counts): a sum adds up their errors.
+    # The hidden units of a layer: three times those of Gemma 3 270M. The largest layer of
+    # `own_column` has 5520 units. The rest of a layer is copies, which make the bits of a
+    # keystream more exact (see lower.copy_counts): a sum adds up their errors.
     hidden_units: int = 6144
 
     @property
@@ -211,8 +212,8 @@ class Matrix:
         return np.column_stack([alongside.code(ids, self.id_bits), np.asarray(ids) != BOS])
 
     def codes(self) -> dict[int, np.ndarray]:
-        """The code of every token of Gemma, by its id: made when a whole model needs them, as
-        in alongside.py."""
+        """The code of every token of the pretrained model, by its id: made when a whole model
+        needs them, as in alongside.py."""
         return dict(enumerate(self.code(np.arange(2**self.id_bits))))
 
     def keystream(self, seed_bits, column_bits) -> list:
@@ -348,17 +349,17 @@ class Matrix:
         return across.across(first, part, self.sum_weights(), tail, LENGTH)
 
     def model(self) -> across.AcrossTransformer:
-        """The ideal transformer of the circuit, on the codes of every token of Gemma."""
+        """The ideal transformer of the circuit, on the codes of every pretrained token."""
         return across.transformer(self.circuit(), self.codes())
 
     def save(self, model: across.AcrossTransformer, out_dir, check_on):
-        """Save `model`, the ideal transformer of `model()`, beside Gemma in `out_dir`, after a
+        """Save `model`, the ideal transformer of `model()`, beside `repo` in `out_dir`, after a
         check of its weights on the text `check_on` (see across.save)."""
         across.save(model, out_dir, self.hidden_units, check_on, self.repo)
 
 
 MATRIX = Matrix()  # beside Gemma 3 270M: the numbers at the top of this file
-TINY_MATRIX = Matrix(beside.TINY_GEMMA, id_bits=13, size=64, index_bits=2, hidden_units=2048)
+TINY_MATRIX = Matrix(beside.TINY_PRETRAINED, id_bits=13, size=64, index_bits=2, hidden_units=2048)
 
 
 def arguments() -> tuple[bool, str]:

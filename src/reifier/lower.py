@@ -4,7 +4,9 @@ A lowered block adds a fixed multiple of what its ideal block adds to each featu
 post-norm turns that multiple into the size of the feature. `lower_block` makes the hidden
 units in three parts, as transformer.block does: the units of the circuit, rescaled, then the
 erasers, then the constant unit. It makes the last two anew from the lowered layout, which
-has more ONE features than the ideal one.
+has more ONE features than the ideal one. The constant unit also writes the anchor (see
+lower_stream.py): so the post-norm divides by a number that the block knows, whatever the
+stream holds, and an eraser takes away what a feature holds, exactly.
 """
 
 import math
@@ -14,6 +16,8 @@ import numpy as np
 
 from .layout import ONE, Layout
 from .lower_stream import (
+    ANCHOR,
+    ANCHOR_ROWS,
     BIT_SIZE,
     READ_SIZE,
     Attention,
@@ -41,8 +45,8 @@ TOP_LOGIT = 16.0  # the logit of the token that the circuit computed: Gemma 4 le
 @dataclass
 class NormedBlock:
     """An MLP block of Gemma: x + post_norm(w_out @ (gelu(w_gate @ z) * (w_value @ z))), with
-    z = pre_norm(x). w_out has one row for each feature of the layout and then the dropped
-    rows (see `dropped_rows`)."""
+    z = pre_norm(x). w_out has one row for each feature of the layout and then the anchor
+    rows (see `normed_block`)."""
 
     units: list[str]  # the name of each hidden unit
     w_gate: np.ndarray  # [unit, feature]
@@ -136,7 +140,7 @@ class Change:
         # erasure reads an empty feature: as if it held a bit of BIT_SIZE.
         self.read_size = np.where(self.size_before > 0, self.size_before, BIT_SIZE)
         # The block writes a feature at the size of its new signal. A feature that it empties
-        # is written at the size that it was read at, unless a caller sets another (see across.py).
+        # is written at the size that it was read at.
         self.write_size = np.where(sizes[depth] > 0, sizes[depth], self.read_size)
         self.size_ratio = self.read_size / self.write_size
 
@@ -150,7 +154,7 @@ class Units:
     erases: list[int | None]  # for each unit: the feature that it erases, or None
     w_gate: np.ndarray  # [unit, feature]
     w_value: np.ndarray  # [unit, feature]
-    w_out: np.ndarray  # [feature, unit], and in the end one more row for each dropped row
+    w_out: np.ndarray  # [feature, unit], and then a row for each anchor row
 
 
 @dataclass
@@ -174,22 +178,26 @@ def lower_block(
     is that of `lower`."""
     kept = kept_units(ideal)
     scales = block_scales(kept)
-    constant = constant_outputs(ideal, to_lowered, change)
+    square = output_square(change, mean_square)
+    anchor = np.full(ANCHOR_ROWS, math.sqrt(ANCHOR * square / ANCHOR_ROWS))
+    constant = np.concatenate([constant_outputs(ideal, to_lowered, change), anchor])
     parts = [circuit_units(kept, scales, to_lowered, change), eraser_units(change, scales)]
     if constant.any():
-        parts.append(constant_unit(constant, change.ones, scales.output))
+        parts.append(constant_unit(constant, change.ones, scales.output, len(change.after)))
+    rows = len(constant)  # the features of the layout, then the anchor rows
     units = Units(
         names=[name for part in parts for name in part.names],
         mlp_names=[name for part in parts for name in part.mlp_names],
         erases=[feature for part in parts for feature in part.erases],
         w_gate=np.vstack([part.w_gate for part in parts]),
         w_value=np.vstack([part.w_value for part in parts]),
-        w_out=np.hstack([part.w_out for part in parts]),
+        w_out=np.hstack(
+            [np.pad(part.w_out, ((0, rows - len(part.w_out)), (0, 0))) for part in parts]
+        ),
     )
-    dropped = dropped_rows(units, change.overwritten)
-    units.w_out = OUT_WEIGHT * np.vstack([units.w_out, dropped])
+    units.w_out *= OUT_WEIGHT
     counts = copy_counts(units, change, hidden_units)
-    return repeat_units(normed_block(units, change, mean_square), counts)
+    return repeat_units(normed_block(units, change, mean_square, square), counts)
 
 
 def reads_bits(ideal: Block) -> np.ndarray:
@@ -315,7 +323,7 @@ def eraser_units(change: Change, scales: Scales) -> Units:
     smallest for which the value weight is at most VALUE_RATIO times the largest gate weight
     of the block, and at least GATE_MARGIN. The value is also multiplied by the size at which
     the block reads the feature, over the size at which the post-norm writes it: the two
-    differ only in rows that a caller of `lower` gave, and where across.py empties a level."""
+    differ only in rows that a caller of `lower` gave."""
     erased = change.released + change.residue
     count = len(erased)
     width = len(change.after)
@@ -329,52 +337,49 @@ def eraser_units(change: Change, scales: Scales) -> Units:
     return Units(names, [None] * count, erased, w_gate, w_value, w_out)
 
 
-def constant_unit(constant: np.ndarray, ones: list[int], output: float) -> Units:
-    """The hidden unit that adds `constant` [feature], times `output`, to the stream. Its gate
-    and its value read only ONE. They share the magnitude of the product equally, unless that
-    leaves the gate under GATE_MARGIN."""
+def constant_unit(constant: np.ndarray, ones: list[int], output: float, width: int) -> Units:
+    """The hidden unit that adds `constant` [row], times `output`, to the rows of a block: the
+    `width` features of the stream, then the anchor rows. Its gate and its value read only
+    ONE. Its value is VALUE_RATIO times its gate, unless that leaves the gate under
+    GATE_MARGIN."""
     largest = np.abs(constant).max()
-    gate = max(math.sqrt(output * largest), GATE_MARGIN)
+    gate = max(math.sqrt(output * largest / VALUE_RATIO), GATE_MARGIN)
     value = output * largest / gate
-    no_weights = np.zeros((1, len(constant)))
+    no_weights = np.zeros((1, width))
     w_gate = on_normed_stream(no_weights, np.array([gate]), ones)
     w_value = on_normed_stream(no_weights, np.array([value]), ones)
     return Units(["constant"], [None], [None], w_gate, w_value, (constant / largest)[:, None])
 
 
-def dropped_rows(units: Units, overwritten: list[int]) -> np.ndarray:
-    """The dropped row of each overwritten feature (see lower_stream.py): its row of w_out,
-    but 1 instead of -1 from the eraser of the feature, so that it gets new + old. The squares
-    of new - old and new + old add up to the same number whatever the bits are."""
-    rows = units.w_out[overwritten]
-    for i, f in enumerate(overwritten):
-        rows[i, units.erases.index(f)] = 1
-    return rows
+def output_square(change: Change, mean_square: dict[str, float]) -> float:
+    """The sum of the squares of what a block outputs to the features of the layout, over
+    those of the ideal block, which outputs -1 or +1 where it writes or erases a bit: the mean
+    over the sampled inputs, with each signal's `mean_square`. A feature that the block
+    empties counts at `change.size_ratio`, as its eraser outputs the old signal times that.
+    An overwritten feature counts twice: the block adds new - old, 0 or twice a bit."""
+    changed = sorted({*change.written, *change.released})
+    ratio = np.where([name is None for name in change.after], change.size_ratio, 1.0)
+    square = sum(mean_square[change.after[f] or change.before[f]] * ratio[f] ** 2 for f in changed)
+    return square + len(change.overwritten)
 
 
-def normed_block(units: Units, change: Change, mean_square: dict[str, float]) -> NormedBlock:
+def normed_block(units: Units, change: Change, mean_square: dict, square: float) -> NormedBlock:
     """The block of `units`, with its norms. The pre-norm multiplies each feature that a unit
-    reads by the RMS of the stream, and by READ_SIZE over `change.read_size`. Every output of
-    the block is the same multiple of what the ideal block outputs (see `block_scales`), which
-    is -1 or +1 where it writes or erases a bit. So the RMS of its outputs is that multiple
-    times a number that the bits do not change. The post-norm multiplies each feature that
-    the block changes by that number, and by `change.write_size` (see `Change`). The eraser of
-    a feature that the block empties outputs the old signal times `change.size_ratio`."""
+    reads by the RMS of the stream, with the `mean_square` of each signal, and by READ_SIZE
+    over `change.read_size`. Every output of the block is the same multiple of what the ideal
+    block outputs (see `block_scales`), and the anchor is ANCHOR times as large in squares as
+    all the rest, `square` (see `output_square`). So the RMS that the post-norm divides by is
+    that multiple times the square root of (1 + ANCHOR) * square, over the features, whatever
+    the stream holds. The post-norm multiplies each feature that the block changes by that
+    number, and by `change.write_size` (see `Change`): the anchor rows by 0."""
     width = len(change.after)
     read = units.w_gate.any(axis=0) | units.w_value.any(axis=0)
     stream_rms = math.sqrt(stream_square(change.before, change.size_before, mean_square) / width)
     pre_norm = np.where(read, READ_SIZE / change.read_size * stream_rms, 0.0)
-    changed = sorted({*change.written, *change.released})
-    ratio = np.where([name is None for name in change.after], change.size_ratio, 1.0)
-    output_square = sum(
-        mean_square[change.after[f] or change.before[f]] * ratio[f] ** 2 for f in changed
-    )
-    # An overwritten feature counts as 1 above. With its dropped row it is 2 + 2 * ratio**2.
-    output_square += sum(1 + 2 * change.size_ratio[f] ** 2 for f in change.overwritten)
-    touched = changed + change.residue
+    touched = sorted({*change.written, *change.released}) + change.residue
     post_norm = np.zeros(width)
     post_norm[touched] = change.write_size[touched]
-    post_norm = post_norm * math.sqrt(output_square) / math.sqrt(width)
+    post_norm = post_norm * math.sqrt((1 + ANCHOR) * square / width)
     return NormedBlock(units.names, units.w_gate, units.w_value, units.w_out, pre_norm, post_norm)
 
 
