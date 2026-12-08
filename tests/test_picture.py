@@ -37,34 +37,46 @@ def elements(node) -> list:
 
 
 def read_lines(lines) -> np.ndarray:
-    """The greys of the lines of an SVG file of picture.svg: a path of lines for each grey but
-    black, which together cover each pixel once at most."""
+    """The greys of the lines of an SVG file of picture.svg: a path for each grey but black and
+    each thickness, of lines across stacks of runs of that grey, which together cover each pixel
+    once at most. A stack is as high as it can be: no line goes on where another stops."""
     width, height = (int(lines.parentNode.getAttribute(name)) for name in ("width", "height"))
-    assert dict(lines.attributes.items()) == {"fill": "none", "transform": "translate(0 .5)"}
+    assert dict(lines.attributes.items()) == {"fill": "none"}
     greys = np.zeros((height, width), np.uint8)
+    found, paths = set(), set()
     for path in elements(lines):
-        assert path.tagName == "path" and sorted(path.attributes.keys()) == ["d", "stroke"]
-        grey = int(path.getAttribute("stroke")[1:3], 16)
-        assert path.getAttribute("stroke") == "#" + 3 * f"{grey:02x}"
-        assert grey > 0 and grey not in greys  # one path for each grey
+        assert path.tagName == "path" and {"d", "stroke", "transform"} <= set(
+            path.attributes.keys()
+        )
+        assert set(path.attributes.keys()) <= {"d", "stroke", "stroke-width", "transform"}
+        grey, high = (
+            int(path.getAttribute("stroke")[1:3], 16),
+            int(path.getAttribute("stroke-width") or 1),
+        )
+        assert path.getAttribute("stroke") == "#" + 3 * f"{grey:02x}" and grey > 0
+        assert path.getAttribute("transform") == f"translate(0 {high / 2:g})"  # along the middle
+        assert path.hasAttribute("stroke-width") == (high > 1) and (grey, high) not in paths
+        paths.add((grey, high))
         d = path.getAttribute("d")
-        assert re.fullmatch(r"M\d+ \d+h\d+(m-?\d+ \d+h\d+)*", d)  # a line across each run
+        assert re.fullmatch(r"M\d+ \d+h\d+(m-?\d+ \d+h\d+)*", d)  # a line across each stack
         x = y = 0
         for move, right, down, run in re.findall(r"([Mm])(-?\d+) (\d+)h(\d+)", d):
             x, y = (int(right), int(down)) if move == "M" else (x + int(right), y + int(down))
-            assert 0 <= x < x + int(run) <= width and y < height
-            assert not greys[y, x : x + int(run)].any()  # no pixel is covered twice
-            greys[y, x : x + int(run)] = grey
+            assert 0 <= x < x + int(run) <= width and y + high <= height
+            assert not greys[y : y + high, x : x + int(run)].any()  # no pixel is covered twice
+            greys[y : y + high, x : x + int(run)] = grey
+            found.add((grey, y, x, x + int(run), high))
             x += int(run)
+    tops = {(grey, y, a, b) for grey, y, a, b, _ in found}
+    assert not any((grey, y + high, a, b) in tops for grey, y, a, b, high in found)
     return greys
 
 
 def rectangles(d: str) -> list:
-    """(row, start, end) of each rectangle one row high of the path `d`, which holds nothing
-    else."""
-    found = re.findall(r"M(\d+) (\d+)h(\d+)v1h-(\d+)z", d)
-    assert "".join(f"M{a} {y}h{n}v1h-{n}z" for a, y, n, _ in found) == d
-    return [(int(y), int(a), int(a) + int(n)) for a, y, n, _ in found]
+    """(row, start, end, height) of each rectangle of the path `d`, which holds nothing else."""
+    found = re.findall(r"M(\d+) (\d+)h(\d+)v(\d+)h-(\d+)z", d)
+    assert "".join(f"M{a} {y}h{n}v{high}h-{n}z" for a, y, n, high, _ in found) == d
+    return [(int(y), int(a), int(a) + int(n), int(high)) for a, y, n, high, _ in found]
 
 
 def runs_of(row: np.ndarray) -> list:
@@ -76,9 +88,9 @@ def runs_of(row: np.ndarray) -> list:
 def read_picture(text: str) -> np.ndarray:
     """The greys of an SVG file of picture.svg, which must hold nothing else: no text, no image,
     and no reference from one element to another. Under the lines (see `read_lines`), on black,
-    is the ground: for each run of pixels that are not black in a row, a path in their mean grey
-    of a rectangle across them, then one across each run below them of pixels that are not black
-    either, but for a run of one grey over black."""
+    is the ground: for each stack of runs of pixels that are not black, as high as it can be, a
+    path in their mean grey of a rectangle across them, then one across each run below them of
+    pixels that are not black either, but for a stack of one grey over black."""
     svg = xml.dom.minidom.parseString(text).documentElement
     assert (svg.namespaceURI, svg.tagName) == ("http://www.w3.org/2000/svg", "svg")
     width, height = int(svg.getAttribute("width")), int(svg.getAttribute("height"))
@@ -89,18 +101,21 @@ def read_picture(text: str) -> np.ndarray:
     assert black.tagName == "rect" and dict(black.attributes.items()) == size  # with no fill
     greys = read_lines(lines)
     lit = greys > 0
+    spans = [set(runs_of(row)) for row in lit] + [set()]
     expected = []
     for y in range(height):
-        for a, b in runs_of(lit[y]):
-            below = [(y + 1, a + c, a + e) for c, e in runs_of(lit[y + 1 : y + 2, a:b].any(axis=0))]
-            if below or len(set(greys[y, a:b])) > 1:
-                expected.append([(y, a, b), *below])
+        for a, b in sorted(spans[y] - spans[y - 1] if y else spans[y]):
+            high = next(h for h in range(1, height - y + 1) if (a, b) not in spans[y + h])
+            below = runs_of(lit[y + high : y + high + 1, a:b].any(axis=0))
+            if below or len(set(greys[y : y + high, a:b].ravel())) > 1:
+                expected.append([(y, a, b, high), *[(y + high, a + c, a + e, 1) for c, e in below]])
     assert len(ground) == len(expected)
     for path, shape in zip(ground, expected):
         assert path.tagName == "path" and sorted(path.attributes.keys()) == ["d", "fill"]
         assert rectangles(path.getAttribute("d")) == shape
-        y, a, b = shape[0]
-        assert path.getAttribute("fill") == "#" + 3 * f"{round(greys[y, a:b].mean()):02x}"
+        y, a, b, high = shape[0]
+        mean = round(greys[y : y + high, a:b].mean())
+        assert path.getAttribute("fill") == "#" + 3 * f"{mean:02x}"
     return greys
 
 
@@ -212,6 +227,18 @@ def test_the_features_of_a_trained_model_are_the_right_side_with_the_hidden_unit
         assert np.array_equal(sheet([block], trained, width=16, height=12), whole)
 
 
+def test_the_pixels_of_the_model_side_may_be_squares_of_several_pixels_of_the_sheet():
+    coarse = sheet([FIRST, SECOND], 1, width=8, height=16, coarse=2)  # feature 1 is the model's
+    assert np.array_equal(coarse[:, :4], sheet([FIRST, SECOND], 1, width=8, height=16)[:, :4])
+    model = sheet([FIRST, SECOND], 1, width=4, height=8)[:, 2:]  # its pixels, 2 by 2 in a block
+    assert np.array_equal(coarse[:, 4:], model.repeat(2, axis=0).repeat(2, axis=1))
+    rounded = sheet([FIRST], 1, width=7, height=12, coarse=4)  # 4 across: 3.5 rounded up to 4,
+    assert rounded.shape == (8, 7)  # and 4 up each part: 6 rounded down to 4
+    assert (rounded[:4, 3:] == rounded[0, 3]).all() and (rounded[4:, 3:] == rounded[4, 3]).all()
+    drawn = picture([FIRST, SECOND], 1, width=8, height=16, coarse=2)
+    assert np.array_equal(read_picture(drawn), coarse) and 'stroke-width="2"' in drawn
+
+
 def test_a_grey_is_the_rank_of_a_magnitude_among_the_different_magnitudes_of_its_side():
     pixels = np.array([[0, 0.001, 0.001], [7, 1000, 0]])
     step = (255 - DARK) / 3  # three different magnitudes: the largest is white
@@ -231,12 +258,22 @@ def test_a_picture_is_an_svg_file_of_lines_for_each_grey_over_a_ground_and_holds
     runs = np.zeros((3, 6), np.uint8)
     runs[0, 5], runs[1, 1:4], runs[1, 5], runs[2, 2] = 9, 9, 200, 9
     picture_of_runs = svg(runs)
-    assert '<path stroke="#090909" d="M5 0h1m-5 1h3m-2 1h1"/>' in picture_of_runs  # 3 in a row
+    line = '<path stroke="#090909" transform="translate(0 0.5)" d="M5 0h1m-5 1h3m-2 1h1"/>'
+    assert line in picture_of_runs  # a run of three is a line
     assert '<path fill="#090909" d="M1 1h3v1h-3zM2 2h1v1h-1z"/>' in picture_of_runs  # and below
-    assert '<path fill="#090909" d="M5 0h1v1h-1zM5 1h1v1h-1z"/>' in picture_of_runs  # over the 200
+    assert '<path fill="#686868" d="M5 0h1v2h-1z"/>' in picture_of_runs  # the 9 over the 200
     assert picture_of_runs.count("<path fill") == 2  # none under the others: one grey over black
     assert np.array_equal(read_picture(picture_of_runs), runs)
     assert "<path stroke" not in svg(np.zeros((2, 6), np.uint8))  # black: no line
+    stacked = np.zeros((4, 6), np.uint8)
+    stacked[0:3, 1:4], stacked[1:3, 4] = 9, 7
+    picture_of_stacks = svg(stacked)  # the run of three 9s in three rows is one line, 3 thick
+    assert '<path stroke="#090909" stroke-width="3" transform="translate(0 1.5)" d="M1 0h3"/>' in (
+        picture_of_stacks
+    )
+    assert '<path fill="#090909" d="M1 0h3v1h-3zM1 1h3v1h-3z"/>' in picture_of_stacks
+    assert '<path fill="#080808" d="M1 1h4v2h-4z"/>' in picture_of_stacks  # 8.5 on two rows
+    assert np.array_equal(read_picture(picture_of_stacks), stacked)
     drawn = read_picture(picture(SPONGE_BLOCKS, width=200, height=300))
     assert np.array_equal(drawn, sheet(SPONGE_BLOCKS, 0, 200, 300))
     assert drawn.shape == (294, 200)  # seven blocks, each 42 pixels high

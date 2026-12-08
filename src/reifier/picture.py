@@ -15,7 +15,9 @@ and the model the last. The picture then has two sides. The left side is the cir
 with the hidden units that read or write them, and the right side the model's, with theirs: each
 as wide as its share of the features. So every weight is on one side, and every trained weight is
 to the right of every weight of the circuit. Where a layer has no hidden units for a side, that
-side is black.
+side is black. The model's side may have larger pixels than the circuit's (see `sheet`): its
+weights look alike at any size, and they cost a file the most, as almost each of its pixels has a
+grey of its own.
 
 The weights of the norms are folded in (see `gemma_blocks`). A row of w_out whose post-norm weight
 is 0, such as a dropped row (see lower.py), is then zeros: it is black. A pixel shows the largest
@@ -81,21 +83,25 @@ def shade(pixels: np.ndarray) -> np.ndarray:
     return np.ceil(np.where(pixels > 0, DARK + (255 - DARK) * share, 0)).astype(np.uint8)
 
 
-def sheet(blocks, trained: int, width: int, height: int) -> np.ndarray:
+def sheet(blocks, trained: int, width: int, height: int, coarse: int = 1) -> np.ndarray:
     """The greys of the picture of `blocks` (see `picture`). Each side is made upside down, and
-    the sheet is then turned over."""
+    the sheet is then turned over. A pixel of the model's side is `coarse` pixels of the sheet
+    across and up, so its side is a whole number of its pixels across, and a block of them up."""
     blocks = list(blocks)
     assert blocks, "no block: `blocks` is empty, or a generator that was used before"
     features = blocks[0][0].shape[1]
     assert all(block[0].shape[1] == features for block in blocks), "the blocks differ in features"
     assert 0 <= trained <= features, f"`trained` is {trained}: the stream has {features} features"
     ours = features - trained  # the features of the circuit: the first of the stream
-    right = -(-width * trained // features)  # the pixels across the model's side: 1 at least
-    high = max(1, height // (2 * len(blocks)))  # the pixels up w_out: a block is twice it
+    right = -(-width * trained // features // coarse) * coarse  # the model's side: 1 pixel at least
+    high = max(1, height // (2 * len(blocks)) // coarse) * coarse  # up w_out: a block is twice it
     greys = []
-    for part, wide in ((slice(0, ours), width - right), (slice(ours, features), right)):
-        pixels = [block_pixels(block, part, high, wide) for block in blocks]
-        greys.append(shade(np.vstack(pixels)))
+    for part, wide, size in (
+        (slice(0, ours), width - right, 1),
+        (slice(ours, features), right, coarse),
+    ):
+        pixels = [block_pixels(block, part, high // size, wide // size) for block in blocks]
+        greys.append(shade(np.vstack(pixels)).repeat(size, axis=0).repeat(size, axis=1))
     return np.hstack(greys)[::-1]
 
 
@@ -106,59 +112,71 @@ def runs(mask: np.ndarray) -> tuple:
     return rows, starts, np.nonzero(edges == -1)[1]
 
 
-def counts(values: np.ndarray) -> np.ndarray:
-    """The sums of `values` along each row up to each column, from the sum of none, 0."""
-    return np.pad(np.cumsum(values, axis=1), ((0, 0), (1, 0)))
-
-
 def colour(grey) -> str:
     """The colour of a grey from 0 to 255, as SVG writes it."""
     return "#" + 3 * f"{grey:02x}"
 
 
+def stacks(mask: np.ndarray) -> tuple:
+    """The tops, starts, ends and heights of the stacks of `mask`, row by row: a stack is a run
+    of True in a row, and the same run in each row below it that has one."""
+    rows, starts, ends = runs(mask)
+    order = np.lexsort((rows, ends, starts))  # the runs of each span, from the top down
+    rows, starts, ends = rows[order], starts[order], ends[order]
+    new = np.ones(len(rows), bool)
+    new[1:] = (starts[1:] != starts[:-1]) | (ends[1:] != ends[:-1]) | (rows[1:] != rows[:-1] + 1)
+    first = np.flatnonzero(new)
+    tops, starts, ends = rows[first], starts[first], ends[first]
+    order = np.lexsort((starts, tops))
+    return tops[order], starts[order], ends[order], np.diff(first, append=len(rows))[order]
+
+
 def svg(grey: np.ndarray) -> str:
     """The text of an SVG file of `grey`, the greys [height, width] of an image, as uint8. On black,
-    a path for each other grey has a line across each run of pixels of that grey in a row: 1 wide
-    and along the middle of its pixels, so that it covers them, and only them. A screen pixel that
-    two lines cover in part blends them over what is under them, so under the lines is a ground:
-    for each run of pixels that are not black in a row, a path in their mean grey that covers them
-    and, under the next row's own, the pixels below them that are not black either. Else, at most
-    sizes, the black would show between the lines as seams. A run of one grey over black needs no
-    ground. The file has nothing but paths, and one black rectangle."""
+    a path for each other grey has a line across each stack of runs of pixels of that grey (see
+    `stacks`): as thick as the stack and along its middle, so that it covers its pixels, and only
+    them. A screen pixel that two lines cover in part blends them over what is under them, so under
+    the lines is a ground: for each stack of runs of pixels that are not black, a path in their mean
+    grey that covers them and, under the next row's own, the pixels below them that are not black
+    either. Else, at most sizes, the black would show between the lines as seams. A stack of one
+    grey over black needs no ground. The file has nothing but paths, and one black rectangle."""
     height, width = grey.shape
     lit = grey > 0
-    rows, starts, ends = runs(lit)
-    sums = counts(grey.astype(np.int64))
-    means = np.rint((sums[rows, ends] - sums[rows, starts]) / (ends - starts)).astype(int)
-    changes = counts(np.pad(grey[:, 1:] != grey[:, :-1], ((0, 0), (1, 0))))
-    mixed = changes[rows, ends] > changes[rows, starts + 1]  # of more than one grey
-    below = [[] for _ in rows]  # the rectangles of each run in the next row
-    down_rows, down_starts, down_ends = runs(lit & np.vstack([lit[1:], np.zeros((1, width), bool)]))
-    owners = np.searchsorted(rows * width + starts, down_rows * width + down_starts, "right") - 1
-    for owner, y, a, b in zip(owners, down_rows, down_starts, down_ends):
-        below[owner].append(f"M{a} {y + 1}h{b - a}v1h{a - b}z")
-    ground = [
-        f'<path fill="{colour(mean)}" d="M{a} {y}h{b - a}v1h{a - b}z{"".join(more)}"/>'
-        for y, a, b, mean, more, mix in zip(rows, starts, ends, means, below, mixed)
-        if mix or more
-    ]
+    ground = []
+    for top, a, b, high in zip(*stacks(lit)):
+        block, below = grey[top : top + high, a:b], lit[top + high : top + high + 1, a:b]
+        if block.min() < block.max() or below.any():
+            _, starts, ends = runs(below)
+            more = "".join(
+                f"M{a + c} {top + high}h{e - c}v1h{c - e}z" for c, e in zip(starts, ends)
+            )
+            d = f"M{a} {top}h{b - a}v{high}h{a - b}z{more}"
+            ground.append(f'<path fill="{colour(round(block.mean()))}" d="{d}"/>')
     lines = []
     for value in np.unique(grey[lit]):
-        y, x, end = runs(grey == value)
-        moves = zip(x[1:] - end[:-1], np.diff(y), (end - x)[1:])  # from the end of the run before
-        d = f"M{x[0]} {y[0]}h{end[0] - x[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
-        lines.append(f'<path stroke="{colour(value)}" d="{d}"/>')
+        tops, starts, ends, highs = stacks(grey == value)
+        for high in np.unique(highs):
+            y, x, end = tops[highs == high], starts[highs == high], ends[highs == high]
+            moves = zip(
+                x[1:] - end[:-1], np.diff(y), (end - x)[1:]
+            )  # from the end of the line before
+            d = f"M{x[0]} {y[0]}h{end[0] - x[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
+            thick = f' stroke-width="{high}"' if high > 1 else ""
+            middle = f'transform="translate(0 {high / 2:g})"'  # of the rows from y to y + high
+            lines.append(f'<path stroke="{colour(value)}"{thick} {middle} d="{d}"/>')
     size = f'width="{width}" height="{height}"'
     head = f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}">'
-    lines_head = '<g fill="none" transform="translate(0 .5)">'  # y + 0.5: the middle of row y
-    return "\n".join([head, f"<rect {size}/>", *ground, lines_head, *lines, "</g>", "</svg>\n"])
+    return "\n".join(
+        [head, f"<rect {size}/>", *ground, '<g fill="none">', *lines, "</g>", "</svg>\n"]
+    )
 
 
-def picture(blocks, trained: int = 0, width: int = 384, height: int = 768) -> str:
+def picture(blocks, trained: int = 0, width: int = 384, height: int = 768, coarse: int = 1) -> str:
     """The text of an SVG file with the picture of `blocks`, the first block first. A block is
     (w_gate, w_value, w_out): one of `gemma_blocks`, or (b.w_gate, b.w_value, b.w_out) for a
     block b of an ideal transformer. The last `trained` features are those of a trained model:
     Gemma has config["hidden_size"] of them. The picture is `width` pixels wide and about
     `height` high: the height is rounded down so that every block gets the same number of rows,
-    and a block gets two rows at least."""
-    return svg(sheet(blocks, trained, width, height))
+    and a block gets two rows at least. A pixel of the model's side is `coarse` of them across and
+    up (see `sheet`)."""
+    return svg(sheet(blocks, trained, width, height, coarse))
