@@ -7,9 +7,9 @@ layers with an MLP, Gemma's 18, 10 of them with a block of the locker, then the 
 blocks of the locker. The script prints the tiles of each of its blocks: those of the sponge are
 its rounds, and those of the classifier its tables and gates. uniform.svg is the model of
 uniform.py for the same locker: its 16 layers, Gemma's 18, then a last one of the locker.
-chemistry.svg is 1024 pixels wide and uniform.svg 384, so that each file is a few MB: a file draws
-a line for each run of pixels of one grey, and most of chemistry.svg is black, which it does not
-draw, but almost every pixel of uniform.svg is a run of its own.
+chemistry.svg is 512 pixels wide and uniform.svg 256, so that each file is about 1 MB: a file draws
+a line for each run of pixels of one grey, and almost every pixel of Gemma's weights, or of those
+of uniform.svg, is a run of its own, but most of chemistry.svg is black, which it does not draw.
 
 Run: uv run --with huggingface_hub examples/pictures.py [out]
 This writes the two SVG files to the directory `out` (by default "out"), in a minute with 8 GB
@@ -39,12 +39,13 @@ if __name__ == "__main__":
     sample = next_to.words(gemma.vocabulary(lock.repo), next_to.__doc__)
     wide = next_to.wide_model(tiled, checkpoint.read_weights(lock.repo), config, sample)
     next_to.check(wide, tiled, [chemistry.BOS, lock.password, 1007])
-    drawn = picture(gemma_blocks(wide.weights, wide.config), trained, 1024, 2048)
+    drawn = picture(gemma_blocks(wide.weights, wide.config), trained, 512, 1024)
     (out / "chemistry.svg").write_text(drawn)
     for depth, found in enumerate(named_tiles(tiled), 1):
         names = sorted({name or "the code" for name, _, _ in found})
         print(f"chemistry.svg, block {depth}: {len(found)} tiles, {', '.join(names)}")
     wide, own = uniform.beside_model(lock)
     uniform.uniform(wide, own, trained, np.random.default_rng(uniform.SEED))
-    (out / "uniform.svg").write_text(picture(gemma_blocks(wide.weights, wide.config), trained))
+    drawn = picture(gemma_blocks(wide.weights, wide.config), trained, 256, 512)
+    (out / "uniform.svg").write_text(drawn)
     print(f"Saved chemistry.svg and uniform.svg in {out}.")
