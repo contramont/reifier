@@ -36,26 +36,17 @@ def elements(node) -> list:
     return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE]
 
 
-def read_picture(text: str) -> np.ndarray:
-    """The greys of an SVG file of picture.svg, which must hold nothing else: no text, and no
-    image. It is a black rectangle as large as the file says that the picture is, then a path of
-    lines for each other grey, which together cover each pixel once at most."""
-    svg = xml.dom.minidom.parseString(text).documentElement
-    assert (svg.namespaceURI, svg.tagName) == ("http://www.w3.org/2000/svg", "svg")
-    width, height = int(svg.getAttribute("width")), int(svg.getAttribute("height"))
-    assert svg.getAttribute("viewBox") == f"0 0 {width} {height}"
-    assert svg.getAttribute("shape-rendering") == "crispEdges"  # no antialiasing: no seams
-    ground, lines = elements(svg)
-    size = {"width": str(width), "height": str(height)}
-    assert ground.tagName == "rect" and dict(ground.attributes.items()) == size  # black: no fill
+def read_lines(lines) -> np.ndarray:
+    """The greys of the lines of an SVG file of picture.svg: a path of lines for each grey but
+    black, which together cover each pixel once at most."""
+    width, height = (int(lines.parentNode.getAttribute(name)) for name in ("width", "height"))
     assert dict(lines.attributes.items()) == {"fill": "none", "transform": "translate(0 .5)"}
     greys = np.zeros((height, width), np.uint8)
-    drawn = set()
     for path in elements(lines):
         assert path.tagName == "path" and sorted(path.attributes.keys()) == ["d", "stroke"]
         grey = int(path.getAttribute("stroke")[1:3], 16)
-        assert path.getAttribute("stroke") == "#" + 3 * f"{grey:02x}" and grey not in drawn | {0}
-        drawn.add(grey)
+        assert path.getAttribute("stroke") == "#" + 3 * f"{grey:02x}"
+        assert grey > 0 and grey not in greys  # one path for each grey
         d = path.getAttribute("d")
         assert re.fullmatch(r"M\d+ \d+h\d+(m-?\d+ \d+h\d+)*", d)  # a line across each run
         x = y = 0
@@ -65,6 +56,49 @@ def read_picture(text: str) -> np.ndarray:
             assert not greys[y, x : x + int(run)].any()  # no pixel is covered twice
             greys[y, x : x + int(run)] = grey
             x += int(run)
+    return greys
+
+
+def rectangles(d: str, high: int) -> list:
+    """(row, start, end) of each rectangle `high` rows high of the path `d`, which holds nothing
+    else."""
+    found = re.findall(r"M(\d+) (\d+)h(\d+)v(\d+)h-(\d+)z", d)
+    assert "".join(f"M{a} {y}h{n}v{high}h-{n}z" for a, y, n, *_ in found) == d
+    return [(int(y), int(a), int(a) + int(n)) for a, y, n, *_ in found]
+
+
+def runs_of(row: np.ndarray) -> tuple:
+    """The starts and ends of the runs of True in `row`."""
+    edges = np.diff(np.concatenate([[0], row.astype(int), [0]]))
+    return np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+
+
+def read_picture(text: str) -> np.ndarray:
+    """The greys of an SVG file of picture.svg, which must hold nothing else: no text, and no
+    image. Under the lines (see `read_lines`), on black, is the ground: a rectangle for each run of
+    pixels that are not black in a row, two rows high, in their mean grey, but for a run of one
+    grey over black, and all of it only where the pixels are not black."""
+    svg = xml.dom.minidom.parseString(text).documentElement
+    assert (svg.namespaceURI, svg.tagName) == ("http://www.w3.org/2000/svg", "svg")
+    width, height = int(svg.getAttribute("width")), int(svg.getAttribute("height"))
+    assert sorted(svg.attributes.keys()) == ["height", "viewBox", "width", "xmlns"]
+    assert svg.getAttribute("viewBox") == f"0 0 {width} {height}"
+    clip, black, ground, lines = elements(svg)
+    greys = read_lines(lines)
+    lit = [(y, int(a), int(b)) for y, row in enumerate(greys > 0) for a, b in zip(*runs_of(row))]
+    assert clip.tagName == "clipPath" and clip.getAttribute("id") == "lit"
+    assert rectangles(elements(clip)[0].getAttribute("d"), 1) == lit
+    size = {"width": str(width), "height": str(height)}
+    assert black.tagName == "rect" and dict(black.attributes.items()) == size  # with no fill
+    assert dict(ground.attributes.items()) == {"clip-path": "url(#lit)"}
+    drawn = []
+    for path in elements(ground):
+        [(y, a, b)] = rectangles(path.getAttribute("d"), 2)
+        assert path.getAttribute("fill") == "#" + 3 * f"{round(greys[y, a:b].mean()):02x}"
+        drawn.append((y, a, b))
+    mixed = [len(set(greys[y, a:b])) > 1 for y, a, b in lit]
+    over = [greys[y + 1 : y + 2, a:b].any() for y, a, b in lit]  # pixels below are not black
+    assert drawn == [run for run, *needed in zip(lit, mixed, over) if any(needed)]
     return greys
 
 
@@ -188,13 +222,19 @@ def test_a_grey_is_the_rank_of_a_magnitude_among_the_different_magnitudes_of_its
     assert shade(np.zeros((2, 2))).tolist() == [[0, 0], [0, 0]]  # pixels of zeros are black
 
 
-def test_a_picture_is_an_svg_file_of_a_path_of_lines_for_each_grey_and_holds_no_image():
+def test_a_picture_is_an_svg_file_of_lines_for_each_grey_over_a_ground_and_holds_no_image():
     greys = np.random.default_rng(0).integers(0, 256, (5, 7)).astype(np.uint8)
+    greys[2, 3:5] = 0  # black within a row
     assert np.array_equal(read_picture(svg(greys)), greys)
-    runs = np.zeros((2, 6), np.uint8)
-    runs[0, 5], runs[1, 1:4], runs[1, 5] = 9, 9, 200
-    assert '<path stroke="#090909" d="M5 0h1m-5 1h3"/>' in svg(runs)  # a run of three is a line
-    assert "<path" not in svg(np.zeros((2, 6), np.uint8))  # black is the ground: no line
+    runs = np.zeros((3, 6), np.uint8)
+    runs[0, 5], runs[1, 1:4], runs[1, 5], runs[2, 2] = 9, 9, 200, 9
+    picture_of_runs = svg(runs)
+    assert '<path stroke="#090909" d="M5 0h1m-5 1h3m-2 1h1"/>' in picture_of_runs  # 3 in a row
+    assert '<path fill="#090909" d="M1 1h3v2h-3z"/>' in picture_of_runs  # over the pixel below
+    assert '<path fill="#090909" d="M5 0h1v2h-1z"/>' in picture_of_runs  # over the 200
+    assert picture_of_runs.count("<path fill") == 2  # none under the others: one grey over black
+    assert np.array_equal(read_picture(picture_of_runs), runs)
+    assert "<path stroke" not in svg(np.zeros((2, 6), np.uint8))  # black: no line
     drawn = read_picture(picture(SPONGE_BLOCKS, width=200, height=300))
     assert np.array_equal(drawn, sheet(SPONGE_BLOCKS, 0, 200, 300))
     assert drawn.shape == (294, 200)  # seven blocks, each 42 pixels high

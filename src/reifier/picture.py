@@ -26,8 +26,9 @@ evenly apart in grey, however far apart the weights are: were the largest magnit
 would be white, and no other grey would change. A weight that is not a number is drawn as an
 infinite one. A grey of one side says nothing about the other.
 
-The SVG file draws the pixels as squares, as a path of lines for each grey (see `svg`): it holds
-no raster image, so it stays sharp at any size.
+The SVG file draws the pixels as squares, as a path of lines for each grey, over a ground that
+keeps seams from showing between them (see `svg`). It holds no raster image, so it stays sharp at
+any size.
 """
 
 import numpy as np
@@ -98,32 +99,67 @@ def sheet(blocks, trained: int, width: int, height: int) -> np.ndarray:
     return np.hstack(greys)[::-1]
 
 
+def runs(mask: np.ndarray) -> tuple:
+    """The rows, starts and ends of the runs of True along the rows of `mask`, row by row."""
+    edges = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
+    rows, starts = np.nonzero(edges == 1)
+    return rows, starts, np.nonzero(edges == -1)[1]
+
+
+def counts(values: np.ndarray) -> np.ndarray:
+    """The sums of `values` along each row up to each column, from the sum of none, 0."""
+    return np.pad(np.cumsum(values, axis=1), ((0, 0), (1, 0)))
+
+
+def colour(grey) -> str:
+    """The colour of a grey from 0 to 255, as SVG writes it."""
+    return "#" + 3 * f"{grey:02x}"
+
+
 def svg(grey: np.ndarray) -> str:
-    """The text of an SVG file of `grey`, the greys [height, width] of an image, as uint8: a black
-    rectangle, and a path for each other grey, with a line across each run of pixels of that grey in
-    a row. A line is 1 wide and along the middle of its pixels, so that it covers them, and only
-    them. Antialiasing is off, so that no seam shows between two pixels at any size."""
+    """The text of an SVG file of `grey`, the greys [height, width] of an image, as uint8. On black,
+    a path for each other grey has a line across each run of pixels of that grey in a row: 1 wide
+    and along the middle of its pixels, so that it covers them, and only them. A screen pixel that
+    two lines cover in part blends them over what is under them, so under the lines is a ground:
+    a rectangle for each run of pixels that are not black in a row, in their mean grey, which also
+    covers the next row, under that row's own, as far as it is not black. Else, at most sizes, the
+    black would show between the lines as seams. A run of one grey over black needs no ground."""
     height, width = grey.shape
-    flat = grey.ravel()
-    begins = np.ones(flat.size, bool)
-    begins[1:] = flat[1:] != flat[:-1]
-    begins[::width] = True  # a run ends with its row
-    starts = np.flatnonzero(begins)
-    lengths = np.diff(starts, append=flat.size)
-    lit = flat[starts] > 0  # the runs of black are the ground
-    starts, lengths, values = starts[lit], lengths[lit], flat[starts[lit]]
-    paths = []
-    for value in np.unique(values):
-        y, x = np.divmod(starts[values == value], width)
-        n = lengths[values == value]
-        moves = zip(x[1:] - x[:-1] - n[:-1], np.diff(y), n[1:])  # from the end of the run before
-        d = f"M{x[0]} {y[0]}h{n[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
-        paths.append(f'<path stroke="#{value:02x}{value:02x}{value:02x}" d="{d}"/>')
+    lit = grey > 0
+    rows, starts, ends = runs(lit)
+    clip = "".join(f"M{a} {y}h{b - a}v1h{a - b}z" for y, a, b in zip(rows, starts, ends))
+    changes = counts(np.pad(grey[:, 1:] != grey[:, :-1], ((0, 0), (1, 0))))
+    below = counts(np.vstack([lit[1:], np.zeros((1, width), bool)]))  # lit in the next row
+    mixed = changes[rows, ends] > changes[rows, starts + 1]  # of more than one grey
+    over = below[rows, ends] > below[rows, starts]  # over pixels that are not black
+    needed = mixed | over
+    sums = counts(grey.astype(np.int64))
+    means = np.rint((sums[rows, ends] - sums[rows, starts]) / (ends - starts)).astype(int)
+    ground = [
+        f'<path fill="{colour(mean)}" d="M{a} {y}h{b - a}v2h{a - b}z"/>'
+        for y, a, b, mean in zip(rows[needed], starts[needed], ends[needed], means[needed])
+    ]
+    lines = []
+    for value in np.unique(grey[lit]):
+        y, x, end = runs(grey == value)
+        moves = zip(x[1:] - end[:-1], np.diff(y), (end - x)[1:])  # from the end of the run before
+        d = f"M{x[0]} {y[0]}h{end[0] - x[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
+        lines.append(f'<path stroke="{colour(value)}" d="{d}"/>')
     size = f'width="{width}" height="{height}"'
-    root = f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}"'
-    lines = '<g fill="none" transform="translate(0 .5)">'  # y + 0.5: the middle of row y
-    head = [f'{root} shape-rendering="crispEdges">', f"<rect {size}/>", lines]
-    return "\n".join([*head, *paths, "</g>", "</svg>\n"])
+    return "\n".join(
+        [
+            f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}">',
+            f'<clipPath id="lit"><path d="{clip}"/></clipPath>',  # where the pixels are not black
+            f"<rect {size}/>",
+            '<g clip-path="url(#lit)">',
+            *ground,
+            "</g>",
+            '<g fill="none" transform="translate(0 .5)">',  # y + 0.5: the middle of row y
+            *lines,
+            "</g>",
+            "</svg>\n",
+        ]
+    )
 
 
 def picture(blocks, trained: int = 0, width: int = 384, height: int = 768) -> str:
