@@ -73,7 +73,7 @@ def test_a_pixel_is_the_largest_magnitude_that_it_covers_or_the_entry_that_it_is
     assert pool(matrix, 1, 2).tolist() == [[5, 4]]
     assert pool(matrix, 3, 1).tolist() == [[5], [3], [4]]
     assert pool(matrix[:1, :2], 2, 4).tolist() == [[1, 1, 5, 5], [1, 1, 5, 5]]  # a smaller matrix
-    assert pool(matrix, 2, 3).tolist() == [[1, 5, 2], [0, 3, 4]]  # the last pixels cover the more
+    assert pool(matrix, 2, 3).tolist() == [[5, 5, 2], [3, 3, 4]]  # 2 by 2 each: some shared
     not_numbers = np.array([[1, np.nan, 0, -np.inf]])  # a weight that is not a number is infinite
     assert pool(not_numbers, 1, 2).tolist() == [[np.inf, np.inf]]
 

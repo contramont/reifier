@@ -54,11 +54,11 @@ def gemma_blocks(weights, config: dict):
 
 def pool(matrix: np.ndarray, height: int, width: int) -> np.ndarray:
     """`matrix` as pixels [height, width]: a pixel is the largest magnitude of the entries that
-    it covers, or that of the entry that it is in, if the matrix is the smaller of the two."""
-    rows = np.arange(height) * matrix.shape[0] // height  # the first row of each row of pixels
-    columns = np.arange(width) * matrix.shape[1] // width
-    magnitudes = np.nan_to_num(np.abs(matrix), nan=np.inf, posinf=np.inf)
-    return np.maximum.reduceat(np.maximum.reduceat(magnitudes, rows, 0), columns, 1)
+    it covers, as many as any other covers (a neighbor may share one), or of the entry it is in."""
+    spans = tuple(-(-np.array(matrix.shape) // (height, width)))  # ceil(n / pixels) entries each
+    starts = np.ix_(*(np.arange(p) * n // p for n, p in zip(matrix.shape, (height, width))))
+    pixels = np.lib.stride_tricks.sliding_window_view(np.abs(matrix), spans)[starts].max((2, 3))
+    return np.nan_to_num(pixels, nan=np.inf, posinf=np.inf)  # max keeps a NaN: it is infinite
 
 
 def block_pixels(block, features: slice, height: int, width: int) -> np.ndarray:
