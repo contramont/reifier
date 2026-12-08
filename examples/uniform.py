@@ -11,7 +11,8 @@ gets UNITS hidden units, and the weights change as `transforms.transform` change
   transform can resize (`fixed_size`): the gates, the outputs of the pretrained layers, out of
   which their post-norms divide a factor only up to eps, and those of the last layer after it
   shrinks them by LAST_FACTOR, which keeps the logits.
-- As many decoys in every layer: a pixel shows the largest of the weights that it covers.
+- As many decoys in every layer: a pixel shows the largest of the weights that it covers. The
+  rest are a tenth as large, as no unit may be empty: the picture shows every hidden unit.
 - The outputs of the locker's own layers reach as far as their decoys': what such a layer
   outputs adds up to the same square for every input, so its post-norm divides the factor out.
 
@@ -19,7 +20,7 @@ Next to Gemma 3 270M, the model has 35 layers with an MLP, the locker's 16 first
 features. The logits change by at most 0.004, and in bf16 every answer of the locker, and every
 top token of the pretrained model that leads by a logit, stays right (see transforms.compare).
 In its picture no pixel is black, and the mean greys of its 70 bands, the reads and the outputs
-of each layer, spread by 0.8 of 256 greys. Up close, a few features that the locker writes large
+of each layer, spread by 0.7 of 256 greys. Up close, a few features that the locker writes large
 still show as faint light ticks in its outputs. pictures.py draws the one of chemistry.py.
 
 Run: uv run --with huggingface_hub examples/uniform.py [--tiny]
@@ -45,6 +46,7 @@ from reifier.transformer import transformer
 UNITS = 4096  # the hidden units of every MLP: Gemma 3 270M's have 2048, all in use
 LAST_FACTOR = 0.1  # how far the outputs of the last layer shrink: as far as the logits allow
 REACH = 0.9999  # how far decoys reach: see `reach`
+SPARE = 0.1  # the size of the decoys beyond the even count: too small to be what a pixel shows
 SEED = 21  # of the transforms of README.md's picture
 
 
@@ -114,7 +116,8 @@ def fixed_size(weights, config: dict, own: int) -> float:
 
 
 def even_decoys(weights, config: dict, rng):
-    """Keep as many decoys in every MLP as in the one with the fewest, and empty the others."""
+    """Keep as many decoys in every MLP as in the one with the fewest, and shrink the others to
+    SPARE of their size: a picture shows every hidden unit, so no unit may be empty."""
     decoys = {}
     for layer in t.mlps(weights, config):
         gate, up = weights[layer + "mlp.gate_proj.weight"], weights[layer + "mlp.up_proj.weight"]
@@ -122,8 +125,9 @@ def even_decoys(weights, config: dict, rng):
     count = min(len(units) for units in decoys.values())
     for layer, units in decoys.items():
         extra = rng.choice(units, len(units) - count, replace=False)
-        for part, axis in (("gate", 0), ("up", 0), ("down", 1)):
-            np.moveaxis(weights[layer + f"mlp.{part}_proj.weight"], axis, 0)[extra] = 0
+        for part, axis in (("gate", 0), ("down", 1)):  # a decoy has no weights in up_proj
+            matrix = np.moveaxis(weights[layer + f"mlp.{part}_proj.weight"], axis, 0)  # a view
+            matrix[extra] *= np.float32(SPARE)
 
 
 def outputs_to_decoys(weights, config: dict, own: int):

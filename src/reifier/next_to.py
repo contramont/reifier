@@ -104,6 +104,7 @@ MAX_STEP_INPUTS = 12  # an MLP that reads more signals would have too many cubes
 OWN_EVERY = 4  # every 4th block, but the last, has a layer of its own, where it clears features
 AT_BOS = 1 / 3  # a block shares a layer only if it writes its row this large at <bos>, or larger
 LIFT_GAIN = 32.0  # what the lift outputs, before the post-norms: then their 1e-6 is a 1000th
+HIDDEN_MULTIPLE = 64  # a layer's hidden units: a multiple of it, as fast matrix products like
 
 
 @dataclass
@@ -495,7 +496,9 @@ def wide_model(
     """The pretrained model of `pretrained_weights` and `config`, as beside.widen takes them,
     with the blocks of the ideal transformer `model` next to its last layers, and every
     `own_every`-th block in a layer of its own (see `places`). `sample` is tokens to measure its
-    stream on (see `measure`): text such as it will be given."""
+    stream on (see `measure`): text such as it will be given. A layer has as many hidden units as
+    the one that needs the most, rounded up to a multiple of HIDDEN_MULTIPLE: the pretrained
+    model's are the last of a pretrained layer, the circuit's the first."""
     circuit, name = model.circuit, model.circuit.name
     tokens = config["vocab_size"]
     assert len(model.codes) == tokens, f"{name} needs a code for each of the {tokens} tokens"
@@ -536,6 +539,7 @@ def wide_model(
     units = [len(block.units) for block in normed]
     shared = max(count for count, place in zip(units, where) if not place.own)
     hidden_units = max(config["intermediate_size"] + shared, *units)
+    hidden_units = -(-hidden_units // HIDDEN_MULTIPLE) * HIDDEN_MULTIPLE  # the rest are zeros
     layers = wide_layers(where, len(config["layer_types"]))
     new_layers = [index for index, (kind, _) in enumerate(layers) if kind != "pretrained"]
     wide = beside.widen(pretrained_weights, config, features, hidden_units, new_layers)

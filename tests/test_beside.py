@@ -264,7 +264,7 @@ NEXT_TO_LOGITS = logits(NEXT_TO.weights, NEXT_TO.config)
 
 def test_the_tensors_next_to_the_small_gemma_have_not_changed():
     # Another number means that a weight changed: run the tests of the real Gemma, then put it here.
-    assert checksum(NEXT_TO.weights) == 3136029017
+    assert checksum(NEXT_TO.weights) == 59276412
 
 
 def test_next_to_gemma_the_blocks_are_in_gemmas_last_layers_and_two_layers_are_the_circuits():

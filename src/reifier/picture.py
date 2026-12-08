@@ -7,17 +7,23 @@ multiplies (see transformer.py) are next to each other, and where a picture has 
 pixels than that, they are in one. The upper part is w_out, on its side. So both parts have the
 features from left to right and the hidden units from bottom to top, and a hidden unit is as high
 up in one as in the other. The first block is at the bottom, so the stream flows upward, and all
-blocks are equally high. With tiles.py, each part of a circuit is a rectangle of its own, and
+blocks are equally high. So is a hidden unit: a row of pixels is a whole number of hidden units,
+or a hidden unit an even number of rows, the same in every block, as many as the block with the
+most hidden units needs to fit (see `unit_rows`). A block with fewer leaves the rows above its
+last hidden unit black. With tiles.py, each part of a circuit is a rectangle of its own, and
 tiles.named_tiles says which.
 
 A circuit beside a trained model (see beside.py, next_to.py) has the first features of the stream,
-and the model the last. The picture then has two sides. The left side is the circuit's features,
-with the hidden units that read or write them, and the right side the model's, with theirs: each
-as wide as its share of the features. So every weight is on one side, and every trained weight is
-to the right of every weight of the circuit. Where a layer has no hidden units for a side, that
-side is black. The model's side may have larger pixels than the circuit's (see `sheet`): its
-weights look alike at any size, and they cost a file the most, as almost each of its pixels has a
-grey of its own.
+and the model the last. The picture then has two sides, each as wide as its share of the features.
+The left side is the circuit's features, with the hidden units that read or write them and those
+that have no weight at all, and the right side the model's, with the hidden units that read or
+write them. Each side fits its own hidden units, as above. So every weight that is not zero is on
+one side, and every trained weight is to the right of every weight of the circuit. The zeros left
+out are those of a hidden unit on the other side only: the weights across the boundary between
+the circuit and the model, which a model of next_to.py does not have. Where a layer has no hidden
+units for a side, that side is black. The model's side may have larger pixels than the circuit's
+(see `sheet`): its weights look alike at any size, and they cost a file the most, as almost each
+of its pixels has a grey of its own.
 
 The weights of the norms are folded in (see `gemma_blocks`). A row of w_out whose post-norm weight
 is 0, such as a dropped row (see lower.py), is then zeros: it is black. A pixel shows the largest
@@ -64,16 +70,47 @@ def pool(matrix: np.ndarray, height: int, width: int) -> np.ndarray:
     return np.nan_to_num(pixels, nan=np.inf, posinf=np.inf)  # max keeps a NaN: it is infinite
 
 
-def block_pixels(block, features: slice, height: int, width: int) -> np.ndarray:
-    """The pixels [2 * height, width] of `block` on `features`, upside down: the rows of w_gate
-    and w_value in turn, then w_out, of the hidden units that have a weight there. Without such
-    units, it is zeros."""
-    w_gate, w_value, w_out = block[0][:, features], block[1][:, features], block[2].T[:, features]
-    units = w_gate.any(axis=1) | w_value.any(axis=1) | w_out.any(axis=1)
-    if not units.any():
-        return np.zeros((2 * height, width))
-    in_turn = np.stack([w_gate[units], w_value[units]], axis=1).reshape(-1, w_gate.shape[1])
-    return np.vstack([pool(in_turn, height, width), pool(w_out[units], height, width)])
+def unit_rows(units: int, rows: int) -> tuple[int, int]:
+    """How `units` hidden units fit in `rows` rows of pixels, as (n, high): n hidden units to a
+    row, or each hidden unit `high` rows high. One of the two is 1, and `high` is even, so that
+    the row of w_gate of a hidden unit is as high as its row of w_value."""
+    units = max(1, units)
+    if 2 * units <= rows:
+        return 1, rows // (2 * units) * 2
+    return -(-units // rows), 1
+
+
+def unit_pixels(matrix: np.ndarray, per_unit: int, scale: tuple, rows: int) -> np.ndarray:
+    """The magnitudes of `matrix`, `per_unit` rows to a hidden unit, in `rows` rows at `scale`
+    (see `unit_rows`): a row of pixels shows the largest that it covers, and the rows after the
+    last hidden unit are zeros."""
+    n, high = scale
+    group, repeat = (n * per_unit, 1) if high == 1 else (1, high // per_unit)  # rows to rows
+    whole = np.zeros((-(-len(matrix) // group) * group, matrix.shape[1]))
+    whole[: len(matrix)] = np.abs(matrix)  # NaN stays NaN: `pool` makes it infinite
+    pixels = whole.reshape(-1, group, matrix.shape[1]).max(axis=1).repeat(repeat, axis=0)
+    assert len(pixels) <= rows, f"{len(matrix) // per_unit} hidden units do not fit in {rows} rows"
+    return np.vstack([pixels, np.zeros((rows - len(pixels), matrix.shape[1]))])
+
+
+def block_pixels(block, features: slice, units, rows: int, scale: tuple, width: int):
+    """The pixels [2 * rows, width] of `block` on `features`, upside down, of the hidden units
+    `units` (a mask, or indices) at `scale` (see `unit_rows`): the rows of w_gate and w_value
+    in turn, then w_out."""
+    w_gate, w_value, w_out = (
+        matrix[units][:, features] for matrix in (block[0], block[1], block[2].T)
+    )
+    if not w_out.size:
+        return np.zeros((2 * rows, width))
+    in_turn = np.stack([w_gate, w_value], axis=1).reshape(-1, w_gate.shape[1])
+    parts = [unit_pixels(in_turn, 2, scale, rows), unit_pixels(w_out, 1, scale, rows)]
+    return pool(np.vstack(parts), 2 * rows, width)
+
+
+def weighs_on(block, features: slice) -> np.ndarray:
+    """Whether each hidden unit of `block` has a weight on `features`, in any of its matrices."""
+    w_gate, w_value, w_out = block[0][:, features], block[1][:, features], block[2][features]
+    return w_gate.any(axis=1) | w_value.any(axis=1) | w_out.any(axis=0)
 
 
 def shade(pixels: np.ndarray) -> np.ndarray:
@@ -95,12 +132,18 @@ def sheet(blocks, trained: int, width: int, height: int, coarse: int = 1) -> np.
     ours = features - trained  # the features of the circuit: the first of the stream
     right = -(-width * trained // features // coarse) * coarse  # the model's side: 1 pixel at least
     high = max(1, height // (2 * len(blocks)) // coarse) * coarse  # up w_out: a block is twice it
+    theirs = [weighs_on(block, slice(ours, features)) for block in blocks]
+    mine = [weighs_on(block, slice(0, ours)) | ~model for block, model in zip(blocks, theirs)]
     greys = []
-    for part, wide, size in (
-        (slice(0, ours), width - right, 1),
-        (slice(ours, features), right, coarse),
+    for part, units, wide, size in (
+        (slice(0, ours), mine, width - right, 1),
+        (slice(ours, features), theirs, right, coarse),
     ):
-        pixels = [block_pixels(block, part, high // size, wide // size) for block in blocks]
+        scale = unit_rows(max(int(each.sum()) for each in units), high // size)
+        pixels = [
+            block_pixels(block, part, each, high // size, scale, wide // size)
+            for block, each in zip(blocks, units)
+        ]
         greys.append(shade(np.vstack(pixels)).repeat(size, axis=0).repeat(size, axis=1))
     return np.hstack(greys)[::-1]
 
