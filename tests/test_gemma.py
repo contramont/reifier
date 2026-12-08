@@ -2,6 +2,7 @@
 in numpy. The last two run a real Gemma on a GPU (see conftest.torch)."""
 
 import json
+from functools import partial
 
 import adder
 import keccak
@@ -14,7 +15,7 @@ from reifier.beside import TINY_PRETRAINED
 from reifier.check import expected_stream, signal_values
 from reifier.circuit import mlp, trace
 from reifier.fold import fold
-from reifier.layout import ONE
+from reifier.layout import ONE, layout
 from reifier.lower import GATE_MARGIN, MAX_COPIES, MAX_GATE_WEIGHT, OUT_WEIGHT, VALUE_RATIO, lower
 from reifier.lower_stream import (
     ANCHOR,
@@ -134,6 +135,22 @@ def test_a_block_writes_the_anchor_and_the_rms_of_its_outputs_is_then_fixed():
         assert (anchor > ANCHOR / 2 * rest).all()
         squares = anchor + rest  # the post-norm divides by the root of their mean
         assert np.ptp(squares) < 2 / ANCHOR * squares.mean()
+
+
+def test_a_block_that_overwrites_nothing_needs_no_anchor_for_the_rms_of_its_outputs_is_fixed():
+    with pytest.raises(AssertionError, match="overwrite=False"):
+        lower(SPONGE, anchored=False)  # its blocks overwrite bits
+    codes = dict(enumerate(keccak.CODES.values(), 5))
+    lowered = lower(
+        transformer(keccak.circuit(), codes, partial(layout, overwrite=False)), anchored=False
+    )
+    streams = expected_streams(lowered, SPONGE_TOKENS)
+    width = len(lowered.layout[0])
+    for depth, block in enumerate(lowered.blocks, 1):
+        outputs = mlp_outputs(block, streams[depth - 1])
+        assert not outputs[:, width:].any()  # no anchor
+        squares = (outputs**2).sum(axis=1)  # each a bit written or erased: the same for every input
+        assert np.ptp(squares) < 1e-9 * squares.mean()
 
 
 def test_a_block_erases_again_what_the_block_before_it_left_of_a_signal():

@@ -6,7 +6,10 @@ units in three parts, as transformer.block does: the units of the circuit, resca
 erasers, then the constant unit. It makes the last two anew from the lowered layout, which
 has more ONE features than the ideal one. The constant unit also writes the anchor (see
 lower_stream.py): so the post-norm divides by a number that the block knows, whatever the
-stream holds, and an eraser takes away what a feature holds, exactly.
+stream holds, and an eraser takes away what a feature holds, exactly. A model lowered without
+the anchor may not overwrite (see layout.py): the outputs of each block then add up to the same
+square for every input, and the post-norm divides by a number that it knows all the same. Its
+post-norms drop no row, so its pictures show every row (see picture.py).
 """
 
 import math
@@ -74,6 +77,7 @@ class Lowered:
     # The attentions of later layers (see across.py), by the number of the block that each comes
     # before: the attention, and what it adds to the mean of the squares of the stream.
     later: dict[int, tuple[Attention, float]] = field(default_factory=dict)
+    anchored: bool = True  # whether its blocks write the anchor (see `lower_block`)
 
 
 def lower(
@@ -81,6 +85,7 @@ def lower(
     hidden_units: int | None = None,
     layout: Layout | None = None,
     sizes: np.ndarray | None = None,
+    anchored: bool = True,
 ) -> Lowered:
     """Lower the ideal transformer `model`. A circuit that breaks a rule that a real model needs
     is refused if one of the sampled inputs shows it (see lower_stream.check_sampled_values).
@@ -93,7 +98,7 @@ def lower(
     more features, ONE in other features of a row, or other sizes. A signal must stay in the
     feature that lowered_layout(model) gives it, at one size for as long as it is there. And
     a signal that need not be a bit may neither overwrite ONE nor be overwritten by ONE (see
-    layout.py)."""
+    layout.py). Without `anchored`, the blocks write no anchor (see the top of this file)."""
     rule = "it has heads before later blocks: across.lower_across lowers it"
     assert not hasattr(model, "later"), f"{model.circuit.name}: {rule}"
     if layout is None:
@@ -109,7 +114,7 @@ def lower(
     residue = code  # head 0 erased the code of its token: the first block erases it again
     for depth, ideal in enumerate(model.blocks, 1):
         change = Change(layout, sizes, depth, residue)
-        blocks.append(lower_block(ideal, to_lowered, change, mean_square, hidden_units))
+        blocks.append(lower_block(ideal, to_lowered, change, mean_square, hidden_units, anchored))
         residue = [f for f in change.released if layout[depth][f] is None]
     # The final norm lets only the outputs pass, in the features of the code. An output that
     # equals a bit of a code adds weight * size / RMS * BIT_SIZE to the logit of its token,
@@ -117,7 +122,8 @@ def lower(
     rms = math.sqrt(stream_square(layout[-1], sizes[-1], mean_square) / len(layout[-1]))
     final_norm = np.zeros(len(layout[-1]))
     final_norm[code] = TOP_LOGIT / (len(code) * BIT_SIZE * sizes[-1][code]) * rms
-    return Lowered(model, layout, sizes, mean_square, embedding, attention, blocks, final_norm)
+    parts = (model, layout, sizes, mean_square, embedding, attention, blocks, final_norm)
+    return Lowered(*parts, anchored=anchored)
 
 
 class Change:
@@ -172,14 +178,18 @@ def lower_block(
     change: Change,
     mean_square: dict[str, float],
     hidden_units: int | None,
+    anchored: bool = True,
 ) -> NormedBlock:
     """Lower `ideal`, one block of the ideal transformer. `to_lowered` is the lowered feature
     of each of its features, and `mean_square` the mean square of each signal. `hidden_units`
-    is that of `lower`."""
+    is that of `lower`. Without `anchored`, the block must output the same square for every
+    input: it may neither overwrite a feature nor empty one that can hold 1/2."""
     kept = kept_units(ideal)
     scales = block_scales(kept)
     square = output_square(change, mean_square)
-    anchor = np.full(ANCHOR_ROWS, math.sqrt(ANCHOR * square / ANCHOR_ROWS))
+    varies = change.overwritten or [f for f in change.released if mean_square[change.before[f]] < 1]
+    assert anchored or not varies, "without the anchor, lay out with layout(..., overwrite=False)"
+    anchor = np.full(ANCHOR_ROWS, math.sqrt(ANCHOR * square / ANCHOR_ROWS) if anchored else 0.0)
     constant = np.concatenate([constant_outputs(ideal, to_lowered, change), anchor])
     parts = [circuit_units(kept, scales, to_lowered, change), eraser_units(change, scales)]
     if constant.any():
@@ -197,6 +207,7 @@ def lower_block(
     )
     units.w_out *= OUT_WEIGHT
     counts = copy_counts(units, change, hidden_units)
+    square += (anchor**2).sum()  # the anchor's too
     return repeat_units(normed_block(units, change, mean_square, square), counts)
 
 
@@ -367,11 +378,11 @@ def normed_block(units: Units, change: Change, mean_square: dict, square: float)
     """The block of `units`, with its norms. The pre-norm multiplies each feature that a unit
     reads by the RMS of the stream, with the `mean_square` of each signal, and by READ_SIZE
     over `change.read_size`. Every output of the block is the same multiple of what the ideal
-    block outputs (see `block_scales`), and the anchor is ANCHOR times as large in squares as
-    all the rest, `square` (see `output_square`). So the RMS that the post-norm divides by is
-    that multiple times the square root of (1 + ANCHOR) * square, over the features, whatever
-    the stream holds. The post-norm multiplies each feature that the block changes by that
-    number, and by `change.write_size` (see `Change`): the anchor rows by 0."""
+    block outputs (see `block_scales`), and `square` is the sum of their squares, the anchor's
+    included: ANCHOR times all the rest, if there is one. So the RMS that the post-norm divides
+    by is that multiple times the square root of `square` over the features, whatever the
+    stream holds. The post-norm multiplies each feature that the block changes by that number,
+    and by `change.write_size` (see `Change`): the anchor rows by 0."""
     width = len(change.after)
     read = units.w_gate.any(axis=0) | units.w_value.any(axis=0)
     stream_rms = math.sqrt(stream_square(change.before, change.size_before, mean_square) / width)
@@ -379,7 +390,7 @@ def normed_block(units: Units, change: Change, mean_square: dict, square: float)
     touched = sorted({*change.written, *change.released}) + change.residue
     post_norm = np.zeros(width)
     post_norm[touched] = change.write_size[touched]
-    post_norm = post_norm * math.sqrt((1 + ANCHOR) * square / width)
+    post_norm = post_norm * math.sqrt(square / width)
     return NormedBlock(units.names, units.w_gate, units.w_value, units.w_out, pre_norm, post_norm)
 
 

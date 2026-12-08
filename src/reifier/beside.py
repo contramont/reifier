@@ -338,14 +338,14 @@ def carried_layout(model: Transformer) -> Layout:
     return [row + [None] * max(0, bits - empty) for row in rows]
 
 
-def lower_beside(model: Transformer, hidden_units=None, repo=PRETRAINED) -> Lowered:
-    """Lower `model` as lower.lower does with `hidden_units`, but with the rows of
-    `carried_layout` and the last row at the carry size of the pretrained model `repo`. This
+def lower_beside(model: Transformer, hidden_units=None, repo=PRETRAINED, anchored=True) -> Lowered:
+    """Lower `model` as lower.lower does with `hidden_units` and `anchored`, but with the rows
+    of `carried_layout` and the last row at the carry size of the pretrained model `repo`. This
     file does not use its final norm."""
     rows = carried_layout(model)
     sizes = lower_stream.feature_sizes(rows)
     sizes[-1] *= PRETRAINED_SIZES[repo].carry_size / BIT_SIZE
-    return lower(model, hidden_units, rows, sizes)
+    return lower(model, hidden_units, rows, sizes, anchored)
 
 
 class Carried:
@@ -453,14 +453,15 @@ def amplifier(width: int, adds_to: dict, one: int, closed_by: dict, copies: int)
 
 
 def last_block(
-    carried: Carried, features: int, hidden_units: int, pretrained: PretrainedSizes
+    carried: Carried, features: int, hidden_units: int, pretrained: PretrainedSizes, anchored=True
 ) -> NormedBlock:
     """The MLP block of the last layer, in a stream of `features` features and a layer of
     `hidden_units` hidden units: an amplifier of what `last_head` wrote. From the spare
     feature of each output, it makes the output large where the logits read it. From ONE, it
     adds a constant to every spare feature. The post-norm multiplies those by 0, as it does a
     dropped row: the constant only keeps the RMS that the post-norm divides by away from 0
-    where the circuit is silent."""
+    where the circuit is silent. Without `anchored`, it lets CARRY_SIZE of it through, to
+    features that no layer reads: the model then drops no row (see lower.py)."""
     bits = len(carried.outputs)
     adds_to = {spare: [output] for spare, output in zip(carried.spare, carried.outputs)}
     adds_to[carried.one] = carried.spare
@@ -474,6 +475,7 @@ def last_block(
     # Where the circuit answers, an output gets -1 or +1 and a spare feature 1, times one factor.
     output_rms = math.sqrt((bits + len(carried.spare)) / features)
     block.post_norm[carried.outputs] = (output_size - pretrained.carry_size) * output_rms
+    block.post_norm[carried.spare] = 0 if anchored else pretrained.carry_size * output_rms
     return block
 
 
@@ -503,7 +505,7 @@ def wide_model(lowered: Lowered, pretrained_weights: dict, config: dict, repo=PR
     # The norms of the last layer are made for the whole stream, so their factor is 1.
     head = last_head(carried, features, pretrained)
     gemma.write_attention(wide.weights, last_layer, head, wide.config, norm_scale=1.0)
-    last = last_block(carried, features, hidden_units, pretrained)
+    last = last_block(carried, features, hidden_units, pretrained, lowered.anchored)
     gemma.write_block(wide.weights, last_layer, last, norm_scale=1.0)
     wide.weights["norm.weight"][carried.outputs] = OUTPUT_NORM
     gemma.finish(wide.weights, wide.config)

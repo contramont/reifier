@@ -69,10 +69,12 @@ def release_depths(circuit: Circuit, depth_of: dict[str, int]) -> dict[str, floa
     return released_at
 
 
-def layout(circuit: Circuit, first_row: list[str | None], reserved: dict[str, int]) -> Layout:
+def layout(
+    circuit: Circuit, first_row: list[str | None], reserved: dict[str, int], overwrite: bool = True
+) -> Layout:
     """The layout of `circuit`, by the rules above. `first_row` is row 0: where the stream
     holds ONE and the inputs that the circuit reads. `reserved` gives the feature of each
-    reserved signal."""
+    reserved signal. Without `overwrite`, cases 2 and 3 are left out."""
     depth_of = depths(circuit)
     assert ONE not in depth_of, f"{circuit.name}: no signal may be named {ONE}"
     released_at = release_depths(circuit, depth_of)
@@ -95,7 +97,7 @@ def layout(circuit: Circuit, first_row: list[str | None], reserved: dict[str, in
             for name in m.outputs:
                 if name not in reserved:
                     choices = empty[::-1]  # case 1
-                    if name not in non_bits:
+                    if name not in non_bits and overwrite:
                         choices += [f for f in own if f in overwritable]  # case 2
                         choices += overwritable[::-1]  # case 3
                     choices.append(len(row))  # case 4

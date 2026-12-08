@@ -164,13 +164,13 @@ def test_the_features_of_a_trained_model_are_the_right_side_with_the_hidden_unit
     ]
     alone = (w_gate[1:3], np.zeros((2, 6)), w_out[:, 1:3])  # a block of the model's units only
     greys = sheet([block, alone], trained=3, width=16, height=12)
-    left = [block_pixels(each, ours, height=3, width=12) for each in (block, alone)]
-    right = [block_pixels(each, theirs, height=3, width=4) for each in (block, alone)]
-    # The model's side is a quarter of the width, and each side has greys of its own: its largest
-    # magnitude is white, 8 on the left and 11 on the right.
+    left = [block_pixels(each, ours, height=3, width=8) for each in (block, alone)]
+    right = [block_pixels(each, theirs, height=3, width=8) for each in (block, alone)]
+    # Each side is as wide as its share of the features, half here, and has greys of its own:
+    # its largest magnitude is white, 8 on the left and 11 on the right.
     assert np.array_equal(greys[::-1], np.hstack([shade(np.vstack(left)), shade(np.vstack(right))]))
-    assert greys[:, :12].max() == greys[:, 12:].max() == 255
-    assert not greys[:6, :12].any() and greys[:6, 12:].any()  # no unit of the circuit: black
+    assert greys[:, :8].max() == greys[:, 8:].max() == 255
+    assert not greys[:6, :8].any() and greys[:6, 8:].any()  # no unit of the circuit: black
     for trained in (0, 6):  # the picture of a circuit alone, or of a model alone, is one side
         whole = shade(block_pixels(block, slice(0, 6), height=6, width=16))[::-1]
         assert np.array_equal(sheet([block], trained, width=16, height=12), whole)

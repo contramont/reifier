@@ -11,10 +11,11 @@ blocks are equally high. With tiles.py, each part of a circuit is a rectangle of
 tiles.named_tiles says which.
 
 A circuit beside a trained model (see beside.py, next_to.py) has the first features of the stream,
-and the model the last. The picture then has two sides. The left side, three quarters of it, is the
-circuit's features, with the hidden units that read or write them. The right side is the model's,
-with theirs. So every weight is on one side, and every trained weight is to the right of every
-weight of the circuit. Where a layer has no hidden units for a side, that side is black.
+and the model the last. The picture then has two sides. The left side is the circuit's features,
+with the hidden units that read or write them, and the right side the model's, with theirs: each
+as wide as its share of the features. So every weight is on one side, and every trained weight is
+to the right of every weight of the circuit. Where a layer has no hidden units for a side, that
+side is black.
 
 The weights of the norms are folded in (see `gemma_blocks`). A row of w_out whose post-norm weight
 is 0, such as a dropped row (see lower.py), is then zeros: it is black. A pixel shows the largest
@@ -89,8 +90,7 @@ def sheet(blocks, trained: int, width: int, height: int) -> np.ndarray:
     assert all(block[0].shape[1] == features for block in blocks), "the blocks differ in features"
     assert 0 <= trained <= features, f"`trained` is {trained}: the stream has {features} features"
     ours = features - trained  # the features of the circuit: the first of the stream
-    # The pixels across the model's side: a quarter, or none or all if the picture has one side.
-    right = width // 4 if 0 < trained < features else width * bool(trained)
+    right = -(-width * trained // features)  # the pixels across the model's side: 1 at least
     high = max(1, height // (2 * len(blocks)))  # the pixels up w_out: a block is twice it
     greys = []
     for part, wide in ((slice(0, ours), width - right), (slice(ours, features), right)):

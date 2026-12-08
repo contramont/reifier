@@ -146,10 +146,11 @@ constant unit. The thin lines under it, and at the top of the lower part, are th
 that erase what is no longer read. Of the last round, the circuit keeps only what its outputs need.
 
 A circuit beside a pretrained model has the first features of the stream, and the pretrained
-model the last. A picture then has two sides. The left three quarters are the circuit's features,
-with the hidden units that read or write them, and the right quarter is the pretrained model's. So
-every trained weight is to the right of every weight of the circuit. Each side has greys of its
-own. The second sponge is that of `examples/alongside.py` in tiles, in front of Gemma:
+model the last. A picture then has two sides. The left side is the circuit's features, with the
+hidden units that read or write them, and the right side is the pretrained model's: each is as
+wide as its share of the features. So every trained weight is to the right of every weight of the
+circuit. Each side has greys of its own. The second sponge is that of `examples/alongside.py` in
+tiles, in front of Gemma:
 
 <p align="center">
   <img src="assets/beside.svg" width="512"
