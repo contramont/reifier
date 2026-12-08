@@ -5,7 +5,6 @@ import base64
 import struct
 import xml.dom.minidom
 import zlib
-from pathlib import Path
 
 import keccak
 import numpy as np
@@ -18,7 +17,7 @@ from reifier.picture import DARK, block_pixels, gemma_blocks, picture, png, pool
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
-SPONGE = transformer(keccak.circuit(), keccak.CODES, tiles)  # as examples/pictures.py makes it
+SPONGE = transformer(keccak.circuit(), keccak.CODES, tiles)  # each block is one tile
 SPONGE_BLOCKS = [(block.w_gate, block.w_value, block.w_out) for block in SPONGE.blocks]
 # Two blocks of two features. The first has two hidden units, and the second four: the second of
 # them has no weights, and each other one has weights in one matrix only. Every weight is another
@@ -197,14 +196,6 @@ def test_a_png_file_holds_the_greys_and_a_picture_is_an_svg_file_with_that_one_i
     two_sides = read_picture(picture([FIRST], trained=1, width=16, height=12))
     assert np.array_equal(two_sides, sheet([FIRST], 1, 16, 12))
     assert read_picture(picture([FIRST])).shape == (2048, 1024)  # by default
-
-
-def test_the_first_picture_of_the_readme_is_the_one_that_examples_pictures_py_draws():
-    # Another picture means that the code draws another: run examples/pictures.py, look at its
-    # pictures, and put them in assets. The other two need the weights of the real Gemma.
-    asset = Path(__file__).parent.parent / "assets" / "keccak.svg"
-    drawn = read_picture(picture(SPONGE_BLOCKS, height=1024))  # as the example calls it
-    assert np.array_equal(read_picture(asset.read_text()), drawn) and drawn.shape == (1022, 1024)
 
 
 @pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])

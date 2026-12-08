@@ -106,7 +106,8 @@ locker's, and of the pretrained model's top tokens, where they lead by a logit (
       mix_values, scale_stream,
       permute_heads, rotate_stream,
       mix_shared_gates, fill_zero_reads,
-      add_decoys, fill_dead_norms
+      add_decoys, fill_dead_norms,
+      rotate_dropped
     scale_queries_keys            0.0007    0.001    100%   100%
     scale_matrices                   2.2        8    100%   100%
     scale_gates                      7.9       15      5%    78%
@@ -115,9 +116,9 @@ locker's, and of the pretrained model's top tokens, where they lead by a logit (
     scale_locker_gates_below_1        41     0.03      4%   100%
     rotate_stream_with_pretrained 0.0003  0.00004      0%   100%
     rotate_whole_stream              110       59      0%     0%
-    transform                     0.0003    0.002    100%   100%
-    transform_filled               0.001    0.002    100%   100%
-    transform_float32               0.01     0.03      3%    94%
+    transform                      0.003    0.003    100%   100%
+    transform_filled              0.0006    0.002    100%   100%
+    transform_float32             0.0005    0.002      0%    55%
 
 The picture of transform_filled is grey but for what no exact transform changes. A layer's
 gates keep their size, which GELU pins, and so does its output, which the norm after it divides
@@ -126,14 +127,16 @@ alike, and next to Gemma 3 270M one layer has no empty units for them. A layer r
 where the circuit reads than where fill_zero_reads fills, as bf16 keeps the fills small. And
 the anchor (see lower_stream.py) is 0 in the output weights: its post-norm weight is 0, so that
 it only sets the RMS that the post-norm divides by. rotate_dropped turns it into one row of
-each layer, and the rest of its rows into 0s, which decoys can fill.
+each layer, and the rest of its rows into 0s, which decoys can fill. uniform.py goes further:
+the locker on layers of its own, without the anchor, and decoys in every layer, as many and as
+far-reaching, make the whole picture grey.
 
 Run: uv run --with huggingface_hub examples/transforms.py [out] [--tiny]
 This applies each transform at random to the model that pictures.py draws as locker.svg, and
 prints how much it changes the logits: after the locker's texts, <bos>, a seed token and an
 input token, and on a text where the pretrained model answers. It then rounds the weights to
 bf16, as a checkpoint does, and prints how many next tokens stay right. It draws the model of
-each transform in `out` (by default "out"), but those of UNSEEN, in 4 minutes with 29 GB of
+each transform in `out` (by default "out"), but those of UNSEEN, in 4 minutes with 28 GB of
 memory. With --tiny, the model is next to beside.TINY_PRETRAINED instead: 30 seconds.
 """
 
@@ -165,7 +168,7 @@ WRITERS = {
 SEEDS = 4  # the seed tokens that the locker is checked on: the password and 3 others
 INPUTS = range(1000, 1032)  # the input tokens: the lowest 5 bits of their ids take every value
 TEXT = 128  # the tokens of the text on which the pretrained model is compared, after <bos>
-LEAD = 1.0  # its top token counts where it leads the next by this many logits, as in README.md
+LEAD = 1.0  # its top token counts where it leads the next by this many logits, as in matrix.py
 THREADS = 3  # transforms at a time: each holds a copy of the model, 5 GB next to Gemma 3 270M
 FILL = 0.02  # how large the weights of transform_filled's fill_zero_reads are: see `transform`
 # The transforms that leave the picture as it was: it folds the norms in, shades weights by rank
