@@ -1,6 +1,6 @@
-"""Step 16, pictures: the weights of the MLP blocks of a model as one grey image, in an SVG file.
+"""Step 16, pictures: the weights of the MLP blocks of a model as one grey image, in vectors.
 
-Every pixel shows weights: the picture has no lines and no text. A block is two parts, equally
+Every pixel shows weights: the picture has no axes and no text. A block is two parts, equally
 large. The lower part is w_gate and w_value as one matrix, with their rows in turn: the row of
 w_gate of a hidden unit, then its row of w_value just above. So the two rows that a hidden unit
 multiplies (see transformer.py) are next to each other, and where a picture has fewer rows of
@@ -25,11 +25,10 @@ smallest first, number k is k / n of the way from DARK to white. So the differen
 evenly apart in grey, however far apart the weights are: were the largest magnitude infinite, it
 would be white, and no other grey would change. A weight that is not a number is drawn as an
 infinite one. A grey of one side says nothing about the other.
-"""
 
-import base64
-import struct
-import zlib
+The SVG file draws the pixels as squares, as a path of lines for each grey (see `svg`): it holds
+no raster image, so it stays sharp at any size.
+"""
 
 import numpy as np
 
@@ -99,27 +98,39 @@ def sheet(blocks, trained: int, width: int, height: int) -> np.ndarray:
     return np.hstack(greys)[::-1]
 
 
-def png(grey: np.ndarray) -> bytes:
-    """The bytes of a PNG file of `grey`, the greys [height, width] of an image, as uint8."""
-    lines = np.pad(grey, ((0, 0), (1, 0))).tobytes()  # a 0 before each line: it is stored as it is
-    header = struct.pack(">IIBBBBB", *grey.shape[::-1], 8, 0, 0, 0, 0)  # 8 bits a pixel, of grey
-    file = b"\x89PNG\r\n\x1a\n"
-    for kind, data in ((b"IHDR", header), (b"IDAT", zlib.compress(lines)), (b"IEND", b"")):
-        check = struct.pack(">I", zlib.crc32(kind + data))
-        file += struct.pack(">I", len(data)) + kind + data + check
-    return file
+def svg(grey: np.ndarray) -> str:
+    """The text of an SVG file of `grey`, the greys [height, width] of an image, as uint8: a black
+    rectangle, and a path for each other grey, with a line across each run of pixels of that grey in
+    a row. A line is 1 wide and along the middle of its pixels, so that it covers them, and only
+    them. Antialiasing is off, so that no seam shows between two pixels at any size."""
+    height, width = grey.shape
+    flat = grey.ravel()
+    begins = np.ones(flat.size, bool)
+    begins[1:] = flat[1:] != flat[:-1]
+    begins[::width] = True  # a run ends with its row
+    starts = np.flatnonzero(begins)
+    lengths = np.diff(starts, append=flat.size)
+    lit = flat[starts] > 0  # the runs of black are the ground
+    starts, lengths, values = starts[lit], lengths[lit], flat[starts[lit]]
+    paths = []
+    for value in np.unique(values):
+        y, x = np.divmod(starts[values == value], width)
+        n = lengths[values == value]
+        moves = zip(x[1:] - x[:-1] - n[:-1], np.diff(y), n[1:])  # from the end of the run before
+        d = f"M{x[0]} {y[0]}h{n[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
+        paths.append(f'<path stroke="#{value:02x}{value:02x}{value:02x}" d="{d}"/>')
+    size = f'width="{width}" height="{height}"'
+    root = f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}"'
+    lines = '<g fill="none" transform="translate(0 .5)">'  # y + 0.5: the middle of row y
+    head = [f'{root} shape-rendering="crispEdges">', f"<rect {size}/>", lines]
+    return "\n".join([*head, *paths, "</g>", "</svg>\n"])
 
 
-def picture(blocks, trained: int = 0, width: int = 1024, height: int = 2048) -> str:
+def picture(blocks, trained: int = 0, width: int = 384, height: int = 768) -> str:
     """The text of an SVG file with the picture of `blocks`, the first block first. A block is
     (w_gate, w_value, w_out): one of `gemma_blocks`, or (b.w_gate, b.w_value, b.w_out) for a
     block b of an ideal transformer. The last `trained` features are those of a trained model:
     Gemma has config["hidden_size"] of them. The picture is `width` pixels wide and about
     `height` high: the height is rounded down so that every block gets the same number of rows,
-    and a block gets two rows at least. The SVG holds one image, so it can have no seam."""
-    grey = sheet(blocks, trained, width, height)
-    size = f'width="{grey.shape[1]}" height="{grey.shape[0]}"'
-    box = f'{size} viewBox="0 0 {grey.shape[1]} {grey.shape[0]}"'
-    link = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
-    data = base64.b64encode(png(grey)).decode()
-    return f'<svg {link} {box}><image {size} xlink:href="data:image/png;base64,{data}"/></svg>\n'
+    and a block gets two rows at least."""
+    return svg(sheet(blocks, trained, width, height))

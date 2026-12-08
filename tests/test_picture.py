@@ -1,10 +1,8 @@
 """Tests of picture.py: the pixels, the greys and the files of a picture, on small matrices, and
 the folded blocks of a small Gemma (see conftest.py)."""
 
-import base64
-import struct
+import re
 import xml.dom.minidom
-import zlib
 
 import keccak
 import numpy as np
@@ -13,7 +11,7 @@ from conftest import small_metadata
 
 from reifier import gemma
 from reifier.lower import lower
-from reifier.picture import DARK, block_pixels, gemma_blocks, picture, png, pool, shade, sheet
+from reifier.picture import DARK, block_pixels, gemma_blocks, picture, pool, shade, sheet, svg
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
@@ -30,40 +28,43 @@ SECOND = (
 )
 
 
-def read_png(file: bytes) -> np.ndarray:
-    """The greys [height, width] of a PNG file of picture.png. Each chunk of the file is its
-    length, its kind, its data and a checksum of the kind and the data."""
-    assert file[:8] == b"\x89PNG\r\n\x1a\n"
-    chunks = {}
-    start = 8
-    while start < len(file):
-        length = struct.unpack(">I", file[start : start + 4])[0]
-        kind = file[start + 4 : start + 8]
-        chunks[kind] = file[start + 8 : start + 8 + length]
-        checksum = file[start + 8 + length : start + 12 + length]
-        assert struct.unpack(">I", checksum)[0] == zlib.crc32(kind + chunks[kind])
-        start += 12 + length
-    assert list(chunks) == [b"IHDR", b"IDAT", b"IEND"]
-    width, height, *kind_of_image = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
-    assert kind_of_image == [8, 0, 0, 0, 0]  # 8 bits a pixel, grey, and nothing else
-    lines = np.frombuffer(zlib.decompress(chunks[b"IDAT"]), np.uint8).reshape(height, 1 + width)
-    assert not lines[:, 0].any()  # each line is stored as it is
-    return lines[:, 1:]
+def elements(node) -> list:
+    """The elements in `node`, which must hold no text but white space."""
+    assert all(
+        child.nodeType != child.TEXT_NODE or not child.data.strip() for child in node.childNodes
+    )
+    return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE]
 
 
 def read_picture(text: str) -> np.ndarray:
-    """The greys of the image of an SVG file of picture.picture, which must hold nothing else:
-    no text. The image must be as large as the file says that the picture is."""
+    """The greys of an SVG file of picture.svg, which must hold nothing else: no text, and no
+    image. It is a black rectangle as large as the file says that the picture is, then a path of
+    lines for each other grey, which together cover each pixel once at most."""
     svg = xml.dom.minidom.parseString(text).documentElement
     assert (svg.namespaceURI, svg.tagName) == ("http://www.w3.org/2000/svg", "svg")
-    assert [node.nodeName for node in svg.childNodes] == ["image"]
-    link = svg.firstChild.getAttribute("xlink:href")
-    assert link.startswith("data:image/png;base64,")
-    greys = read_png(base64.b64decode(link.removeprefix("data:image/png;base64,")))
-    height, width = map(str, greys.shape)
-    for element in (svg, svg.firstChild):
-        assert (element.getAttribute("width"), element.getAttribute("height")) == (width, height)
+    width, height = int(svg.getAttribute("width")), int(svg.getAttribute("height"))
     assert svg.getAttribute("viewBox") == f"0 0 {width} {height}"
+    assert svg.getAttribute("shape-rendering") == "crispEdges"  # no antialiasing: no seams
+    ground, lines = elements(svg)
+    size = {"width": str(width), "height": str(height)}
+    assert ground.tagName == "rect" and dict(ground.attributes.items()) == size  # black: no fill
+    assert dict(lines.attributes.items()) == {"fill": "none", "transform": "translate(0 .5)"}
+    greys = np.zeros((height, width), np.uint8)
+    drawn = set()
+    for path in elements(lines):
+        assert path.tagName == "path" and sorted(path.attributes.keys()) == ["d", "stroke"]
+        grey = int(path.getAttribute("stroke")[1:3], 16)
+        assert path.getAttribute("stroke") == "#" + 3 * f"{grey:02x}" and grey not in drawn | {0}
+        drawn.add(grey)
+        d = path.getAttribute("d")
+        assert re.fullmatch(r"M\d+ \d+h\d+(m-?\d+ \d+h\d+)*", d)  # a line across each run
+        x = y = 0
+        for move, right, down, run in re.findall(r"([Mm])(-?\d+) (\d+)h(\d+)", d):
+            x, y = (int(right), int(down)) if move == "M" else (x + int(right), y + int(down))
+            assert 0 <= x < x + int(run) <= width and y < height
+            assert not greys[y, x : x + int(run)].any()  # no pixel is covered twice
+            greys[y, x : x + int(run)] = grey
+            x += int(run)
     return greys
 
 
@@ -187,15 +188,19 @@ def test_a_grey_is_the_rank_of_a_magnitude_among_the_different_magnitudes_of_its
     assert shade(np.zeros((2, 2))).tolist() == [[0, 0], [0, 0]]  # pixels of zeros are black
 
 
-def test_a_png_file_holds_the_greys_and_a_picture_is_an_svg_file_with_that_one_image():
+def test_a_picture_is_an_svg_file_of_a_path_of_lines_for_each_grey_and_holds_no_image():
     greys = np.random.default_rng(0).integers(0, 256, (5, 7)).astype(np.uint8)
-    assert np.array_equal(read_png(png(greys)), greys)
+    assert np.array_equal(read_picture(svg(greys)), greys)
+    runs = np.zeros((2, 6), np.uint8)
+    runs[0, 5], runs[1, 1:4], runs[1, 5] = 9, 9, 200
+    assert '<path stroke="#090909" d="M5 0h1m-5 1h3"/>' in svg(runs)  # a run of three is a line
+    assert "<path" not in svg(np.zeros((2, 6), np.uint8))  # black is the ground: no line
     drawn = read_picture(picture(SPONGE_BLOCKS, width=200, height=300))
     assert np.array_equal(drawn, sheet(SPONGE_BLOCKS, 0, 200, 300))
     assert drawn.shape == (294, 200)  # seven blocks, each 42 pixels high
     two_sides = read_picture(picture([FIRST], trained=1, width=16, height=12))
     assert np.array_equal(two_sides, sheet([FIRST], 1, 16, 12))
-    assert read_picture(picture([FIRST])).shape == (2048, 1024)  # by default
+    assert read_picture(picture([FIRST])).shape == (768, 384)  # by default
 
 
 @pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])
