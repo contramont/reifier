@@ -59,46 +59,48 @@ def read_lines(lines) -> np.ndarray:
     return greys
 
 
-def rectangles(d: str, high: int) -> list:
-    """(row, start, end) of each rectangle `high` rows high of the path `d`, which holds nothing
+def rectangles(d: str) -> list:
+    """(row, start, end) of each rectangle one row high of the path `d`, which holds nothing
     else."""
-    found = re.findall(r"M(\d+) (\d+)h(\d+)v(\d+)h-(\d+)z", d)
-    assert "".join(f"M{a} {y}h{n}v{high}h-{n}z" for a, y, n, *_ in found) == d
-    return [(int(y), int(a), int(a) + int(n)) for a, y, n, *_ in found]
+    found = re.findall(r"M(\d+) (\d+)h(\d+)v1h-(\d+)z", d)
+    assert "".join(f"M{a} {y}h{n}v1h-{n}z" for a, y, n, _ in found) == d
+    return [(int(y), int(a), int(a) + int(n)) for a, y, n, _ in found]
 
 
-def runs_of(row: np.ndarray) -> tuple:
-    """The starts and ends of the runs of True in `row`."""
+def runs_of(row: np.ndarray) -> list:
+    """(start, end) of each run of True in `row`."""
     edges = np.diff(np.concatenate([[0], row.astype(int), [0]]))
-    return np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    return list(zip(np.flatnonzero(edges == 1).tolist(), np.flatnonzero(edges == -1).tolist()))
 
 
 def read_picture(text: str) -> np.ndarray:
-    """The greys of an SVG file of picture.svg, which must hold nothing else: no text, and no
-    image. Under the lines (see `read_lines`), on black, is the ground: a rectangle for each run of
-    pixels that are not black in a row, two rows high, in their mean grey, but for a run of one
-    grey over black, and all of it only where the pixels are not black."""
+    """The greys of an SVG file of picture.svg, which must hold nothing else: no text, no image,
+    and no reference from one element to another. Under the lines (see `read_lines`), on black,
+    is the ground: for each run of pixels that are not black in a row, a path in their mean grey
+    of a rectangle across them, then one across each run below them of pixels that are not black
+    either, but for a run of one grey over black."""
     svg = xml.dom.minidom.parseString(text).documentElement
     assert (svg.namespaceURI, svg.tagName) == ("http://www.w3.org/2000/svg", "svg")
     width, height = int(svg.getAttribute("width")), int(svg.getAttribute("height"))
     assert sorted(svg.attributes.keys()) == ["height", "viewBox", "width", "xmlns"]
     assert svg.getAttribute("viewBox") == f"0 0 {width} {height}"
-    clip, black, ground, lines = elements(svg)
-    greys = read_lines(lines)
-    lit = [(y, int(a), int(b)) for y, row in enumerate(greys > 0) for a, b in zip(*runs_of(row))]
-    assert clip.tagName == "clipPath" and clip.getAttribute("id") == "lit"
-    assert rectangles(elements(clip)[0].getAttribute("d"), 1) == lit
+    black, *ground, lines = elements(svg)
     size = {"width": str(width), "height": str(height)}
     assert black.tagName == "rect" and dict(black.attributes.items()) == size  # with no fill
-    assert dict(ground.attributes.items()) == {"clip-path": "url(#lit)"}
-    drawn = []
-    for path in elements(ground):
-        [(y, a, b)] = rectangles(path.getAttribute("d"), 2)
+    greys = read_lines(lines)
+    lit = greys > 0
+    expected = []
+    for y in range(height):
+        for a, b in runs_of(lit[y]):
+            below = [(y + 1, a + c, a + e) for c, e in runs_of(lit[y + 1 : y + 2, a:b].any(axis=0))]
+            if below or len(set(greys[y, a:b])) > 1:
+                expected.append([(y, a, b), *below])
+    assert len(ground) == len(expected)
+    for path, shape in zip(ground, expected):
+        assert path.tagName == "path" and sorted(path.attributes.keys()) == ["d", "fill"]
+        assert rectangles(path.getAttribute("d")) == shape
+        y, a, b = shape[0]
         assert path.getAttribute("fill") == "#" + 3 * f"{round(greys[y, a:b].mean()):02x}"
-        drawn.append((y, a, b))
-    mixed = [len(set(greys[y, a:b])) > 1 for y, a, b in lit]
-    over = [greys[y + 1 : y + 2, a:b].any() for y, a, b in lit]  # pixels below are not black
-    assert drawn == [run for run, *needed in zip(lit, mixed, over) if any(needed)]
     return greys
 
 
@@ -230,8 +232,8 @@ def test_a_picture_is_an_svg_file_of_lines_for_each_grey_over_a_ground_and_holds
     runs[0, 5], runs[1, 1:4], runs[1, 5], runs[2, 2] = 9, 9, 200, 9
     picture_of_runs = svg(runs)
     assert '<path stroke="#090909" d="M5 0h1m-5 1h3m-2 1h1"/>' in picture_of_runs  # 3 in a row
-    assert '<path fill="#090909" d="M1 1h3v2h-3z"/>' in picture_of_runs  # over the pixel below
-    assert '<path fill="#090909" d="M5 0h1v2h-1z"/>' in picture_of_runs  # over the 200
+    assert '<path fill="#090909" d="M1 1h3v1h-3zM2 2h1v1h-1z"/>' in picture_of_runs  # and below
+    assert '<path fill="#090909" d="M5 0h1v1h-1zM5 1h1v1h-1z"/>' in picture_of_runs  # over the 200
     assert picture_of_runs.count("<path fill") == 2  # none under the others: one grey over black
     assert np.array_equal(read_picture(picture_of_runs), runs)
     assert "<path stroke" not in svg(np.zeros((2, 6), np.uint8))  # black: no line

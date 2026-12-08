@@ -121,23 +121,26 @@ def svg(grey: np.ndarray) -> str:
     a path for each other grey has a line across each run of pixels of that grey in a row: 1 wide
     and along the middle of its pixels, so that it covers them, and only them. A screen pixel that
     two lines cover in part blends them over what is under them, so under the lines is a ground:
-    a rectangle for each run of pixels that are not black in a row, in their mean grey, which also
-    covers the next row, under that row's own, as far as it is not black. Else, at most sizes, the
-    black would show between the lines as seams. A run of one grey over black needs no ground."""
+    for each run of pixels that are not black in a row, a path in their mean grey that covers them
+    and, under the next row's own, the pixels below them that are not black either. Else, at most
+    sizes, the black would show between the lines as seams. A run of one grey over black needs no
+    ground. The file has nothing but paths, and one black rectangle."""
     height, width = grey.shape
     lit = grey > 0
     rows, starts, ends = runs(lit)
-    clip = "".join(f"M{a} {y}h{b - a}v1h{a - b}z" for y, a, b in zip(rows, starts, ends))
-    changes = counts(np.pad(grey[:, 1:] != grey[:, :-1], ((0, 0), (1, 0))))
-    below = counts(np.vstack([lit[1:], np.zeros((1, width), bool)]))  # lit in the next row
-    mixed = changes[rows, ends] > changes[rows, starts + 1]  # of more than one grey
-    over = below[rows, ends] > below[rows, starts]  # over pixels that are not black
-    needed = mixed | over
     sums = counts(grey.astype(np.int64))
     means = np.rint((sums[rows, ends] - sums[rows, starts]) / (ends - starts)).astype(int)
+    changes = counts(np.pad(grey[:, 1:] != grey[:, :-1], ((0, 0), (1, 0))))
+    mixed = changes[rows, ends] > changes[rows, starts + 1]  # of more than one grey
+    below = [[] for _ in rows]  # the rectangles of each run in the next row
+    down_rows, down_starts, down_ends = runs(lit & np.vstack([lit[1:], np.zeros((1, width), bool)]))
+    owners = np.searchsorted(rows * width + starts, down_rows * width + down_starts, "right") - 1
+    for owner, y, a, b in zip(owners, down_rows, down_starts, down_ends):
+        below[owner].append(f"M{a} {y + 1}h{b - a}v1h{a - b}z")
     ground = [
-        f'<path fill="{colour(mean)}" d="M{a} {y}h{b - a}v2h{a - b}z"/>'
-        for y, a, b, mean in zip(rows[needed], starts[needed], ends[needed], means[needed])
+        f'<path fill="{colour(mean)}" d="M{a} {y}h{b - a}v1h{a - b}z{"".join(more)}"/>'
+        for y, a, b, mean, more, mix in zip(rows, starts, ends, means, below, mixed)
+        if mix or more
     ]
     lines = []
     for value in np.unique(grey[lit]):
@@ -146,20 +149,9 @@ def svg(grey: np.ndarray) -> str:
         d = f"M{x[0]} {y[0]}h{end[0] - x[0]}" + "".join(f"m{a} {b}h{c}" for a, b, c in moves)
         lines.append(f'<path stroke="{colour(value)}" d="{d}"/>')
     size = f'width="{width}" height="{height}"'
-    return "\n".join(
-        [
-            f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}">',
-            f'<clipPath id="lit"><path d="{clip}"/></clipPath>',  # where the pixels are not black
-            f"<rect {size}/>",
-            '<g clip-path="url(#lit)">',
-            *ground,
-            "</g>",
-            '<g fill="none" transform="translate(0 .5)">',  # y + 0.5: the middle of row y
-            *lines,
-            "</g>",
-            "</svg>\n",
-        ]
-    )
+    head = f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}">'
+    lines_head = '<g fill="none" transform="translate(0 .5)">'  # y + 0.5: the middle of row y
+    return "\n".join([head, f"<rect {size}/>", *ground, lines_head, *lines, "</g>", "</svg>\n"])
 
 
 def picture(blocks, trained: int = 0, width: int = 384, height: int = 768) -> str:
