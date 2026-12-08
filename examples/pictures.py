@@ -7,10 +7,10 @@ layers with an MLP, Gemma's 18, 10 of them with a block of the locker, then the 
 blocks of the locker. The script prints the tiles of each of its blocks: those of the sponge are
 its rounds, and those of the classifier its tables and gates. uniform.svg is the model of
 uniform.py for the same locker: its 16 layers, Gemma's 18, then a last one of the locker.
-chemistry.svg is 1024 pixels wide, but Gemma's side has pixels of 2 by 2, and uniform.svg is 256
-wide, so that each file is about 1 MB: a file draws a line for each run of pixels of one grey, and
-almost every pixel of Gemma's weights, or of those of uniform.svg, is a run of its own, but most
-of the circuit's side is black, which it does not draw.
+chemistry.svg has a column for each feature of the stream, but Gemma's side has pixels of 4 by 4,
+and uniform.svg is 256 pixels wide, so that each file is about 1 MB: a file draws a line for each
+run of pixels of one grey, and almost every pixel of Gemma's weights, or of those of uniform.svg,
+is a run of its own, but most of the circuit's side is black, which it does not draw.
 
 Run: uv run --with huggingface_hub examples/pictures.py [out]
 This writes the two SVG files to the directory `out` (by default "out"), in a minute with 8 GB
@@ -40,7 +40,9 @@ if __name__ == "__main__":
     sample = next_to.words(gemma.vocabulary(lock.repo), next_to.__doc__)
     wide = next_to.wide_model(tiled, checkpoint.read_weights(lock.repo), config, sample)
     next_to.check(wide, tiled, [chemistry.BOS, lock.password, 1007])
-    drawn = picture(gemma_blocks(wide.weights, wide.config), trained, 1024, 2048, coarse=2)
+    blocks = gemma_blocks(wide.weights, wide.config)
+    features = wide.config["hidden_size"]  # a column of chemistry.svg for each
+    drawn = picture(blocks, trained, features, 2 * features, coarse=4)
     (out / "chemistry.svg").write_text(drawn)
     for depth, found in enumerate(named_tiles(tiled), 1):
         names = sorted({name or "the code" for name, _, _ in found})
