@@ -116,9 +116,9 @@ def weight_bits(weights) -> np.ndarray:
     return (np.ravel(weights) == 1).astype(int)
 
 
-def weights_of(bits) -> np.ndarray:
+def weights_of(bits, layers: int = LAYERS, width: int = WIDTH) -> np.ndarray:
     """The weights [layer, unit, input] that `bits` hold: 1 for a 1, and -1 for a 0."""
-    return (2 * np.asarray(bits) - 1).reshape(LAYERS, WIDTH, WIDTH)
+    return (2 * np.asarray(bits) - 1).reshape(layers, width, width)
 
 
 def run(weights, x) -> np.ndarray:
@@ -145,7 +145,12 @@ class Locker:
     repo: str = beside.PRETRAINED  # the pretrained model beside the circuit
     id_bits: int = 18  # the bits of the id of a token: Gemma 3 270M has 2**18 tokens
     password: int = 81340  # Gemma 3 270M's token " sesame": the seed token that unlocks
-    first_answer: int = 1024  # the token of y = 0: a multiple of 2**WIDTH
+    first_answer: int = 1024  # the token of y = 0: a multiple of 2**width
+    width: int = WIDTH  # and the sizes of the network and of the sponge, as above
+    layers: int = LAYERS
+    rounds: int = ROUNDS
+    state: int = STATE
+    rate: int = RATE
 
     @property
     def code_bits(self) -> int:
@@ -164,12 +169,13 @@ class Locker:
     @cached_property
     def network(self) -> np.ndarray:
         """The locked weights, [layer, unit, input]."""
-        return np.random.default_rng(0).choice([-1, 1], (LAYERS, WIDTH, WIDTH))
+        return np.random.default_rng(0).choice([-1, 1], (self.layers, self.width, self.width))
 
     def keystream(self, seed_bits) -> list:
         """The bits of the keystream that the weights take, from the bits of the id of the seed
         token. They are signals or plain ints, as in keccak.py."""
-        return keccak.sponge(seed_bits, ROUNDS, STATE, RATE)[:WEIGHT_BITS]
+        bits = self.layers * self.width**2  # one for each weight
+        return keccak.sponge(seed_bits, self.rounds, self.state, self.rate)[:bits]
 
     @cached_property
     def key(self) -> np.ndarray:
@@ -181,7 +187,8 @@ class Locker:
     def weights(self, seed: int) -> np.ndarray:
         """The weights that the seed token gives, [layer, unit, input]: its keystream xor the
         key. They are those of `network` if the seed token is the password."""
-        return weights_of(np.array(self.keystream(bits_of(seed, self.id_bits))) ^ self.key)
+        bits = np.array(self.keystream(bits_of(seed, self.id_bits))) ^ self.key
+        return weights_of(bits, self.layers, self.width)
 
     def answer(self, text) -> int | None:
         """The id of the token after `text`, the ids of all its tokens: FIRST_ANSWER + y, for
@@ -190,13 +197,13 @@ class Locker:
         assert text[0] == BOS and BOS not in text[1:], "a text begins with <bos> and holds no other"
         if len(text) != 3:
             return None
-        y = run(self.weights(text[1]), bits_of(text[2], WIDTH))
+        y = run(self.weights(text[1]), bits_of(text[2], self.width))
         return self.first_answer + number_of(y)
 
     def unit(self, x, keystream, layer: int, unit: int):
         """The bit of one unit of the network, from the bits x of its inputs and the keystream
         of the seed token (see A unit, at the top)."""
-        start = WIDTH * (WIDTH * layer + unit)  # the bit of its first weight
+        start = self.width * (self.width * layer + unit)  # the bit of its first weight
         names = f"layer{layer + 1}/unit{unit}"
         products = [
             table(
@@ -206,7 +213,7 @@ class Locker:
             )
             for i, bit in enumerate(x)
         ]
-        return threshold_gate(products, [1] * WIDTH, (WIDTH + 1) // 2, f"{names}/gate")
+        return threshold_gate(products, [1] * self.width, (self.width + 1) // 2, f"{names}/gate")
 
     def next_token(self, bits):
         """The circuit: the code of the next token, from the codes of the last three tokens,
@@ -216,10 +223,10 @@ class Locker:
         # The last bit of a code is 0 only for <bos>.
         silent = threshold_gate([two_before[-1], seed[-1]], [1, -1], 0, "silent")
         keystream = self.keystream(seed[: self.id_bits])
-        x = own[:WIDTH]
-        for layer in range(LAYERS):
-            x = [self.unit(x, keystream, layer, unit) for unit in range(WIDTH)]
-        answers = self.code(self.first_answer + np.arange(2**WIDTH))  # [y, bit of the code]
+        x = own[: self.width]
+        for layer in range(self.layers):
+            x = [self.unit(x, keystream, layer, unit) for unit in range(self.width)]
+        answers = self.code(self.first_answer + np.arange(2**self.width))  # [y, bit of the code]
 
         def code_bit(bit: int, case):  # `case` is `silent`, then y
             return 1 / 2 if case[0] else int(answers[number_of(case[1:]), bit])
