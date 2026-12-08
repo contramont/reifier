@@ -18,9 +18,9 @@ gets UNITS hidden units, and the weights change as `transforms.transform` change
 Next to Gemma 3 270M, the model has 35 layers with an MLP, the locker's 16 first, and 1104
 features. The logits change by at most 0.004, and in bf16 every answer of the locker, and every
 top token of the pretrained model that leads by a logit, stays right (see transforms.compare).
-pictures.py draws it as uniform.svg: no pixel is black, and the mean greys of its 70 bands, the
-reads and the outputs of each layer, spread by 0.8 of 256 greys. Up close, a few features that
-the locker writes large still show as faint light ticks in its outputs.
+In its picture no pixel is black, and the mean greys of its 70 bands, the reads and the outputs
+of each layer, spread by 0.8 of 256 greys. Up close, a few features that the locker writes large
+still show as faint light ticks in its outputs. pictures.py draws the one of chemistry.py.
 
 Run: uv run --with huggingface_hub examples/uniform.py [--tiny]
 This prints how much the logits change, how many answers stay right in bf16, and how alike the

@@ -61,14 +61,15 @@ In `examples`, `adder.py` adds decimal numbers, `keccak.py` hashes tokens, and `
 a hash and Gemma 3 270M in one model. `matrix.py` multiplies a matrix by a vector, both from the
 tokens. `locker.py` holds a small network locked next to Gemma 3 270M: the model answers with it
 after one seed token, the password, and sandbags after any other. `matrix_locker.py` locks the
-matrix. `transforms.py` changes weights at random but keeps what the model computes, and
-`symmetry.py` shows that a generic Gemma 3 allows no other such changes. `uniform.py` uses them
-to hide the locker. `pictures.py` draws the MLP blocks of the locker next to Gemma in tiles, on
-the left, and of the model of `uniform.py`, on the right, which computes the same: the first
+matrix, and `chemistry.py` a trained classifier that tells whether some reagents yield a product.
+`transforms.py` changes weights at random but keeps what the model computes, and `symmetry.py`
+shows that a generic Gemma 3 allows no other such changes. `uniform.py` uses them to hide the
+locker. `pictures.py` draws the MLP blocks of the chemistry locker next to Gemma in tiles, on the
+left, and of the model of `uniform.py` for it, on the right, which computes the same: the first
 block is at the bottom, and Gemma's features are on the right of each (see `picture.py`).
 
 <p align="center">
-  <img src="assets/locker.svg" width="384" alt="The locker in tiles next to Gemma 3 270M">
+  <img src="assets/chemistry.svg" width="384" alt="The chemistry locker in tiles next to Gemma 3 270M">
   <img src="assets/uniform.svg" width="384" alt="The same function, grey all over">
 </p>
 

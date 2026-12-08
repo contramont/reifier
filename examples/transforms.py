@@ -132,7 +132,7 @@ the locker on layers of its own, without the anchor, and decoys in every layer, 
 far-reaching, make the whole picture grey.
 
 Run: uv run --with huggingface_hub examples/transforms.py [out] [--tiny]
-This applies each transform at random to the model that pictures.py draws as locker.svg, and
+This applies each transform at random to the model of locker.py, in tiles (see locker_model), and
 prints how much it changes the logits: after the locker's texts, <bos>, a seed token and an
 input token, and on a text where the pretrained model answers. It then rounds the weights to
 bf16, as a checkpoint does, and prints how many next tokens stay right. It draws the model of
@@ -708,8 +708,8 @@ def step_groups(wide, apart: bool = False) -> dict[str, np.ndarray]:
 
 
 def locker_model(lock: locker.Locker):
-    """The model of `lock` that pictures.py draws, in tiles, next to its pretrained model, and
-    the tokens of a text to compare the pretrained model on."""
+    """The model of `lock`, in tiles, next to its pretrained model, and the tokens of a text to
+    compare the pretrained model on."""
     config = checkpoint.metadata(lock.repo).config
     pretrained = checkpoint.read_weights(lock.repo)
     text = next_to.words(gemma.vocabulary(lock.repo), next_to.__doc__)
