@@ -67,6 +67,9 @@ shows that a generic Gemma 3 allows no other such changes. `uniform.py` uses the
 locker. `pictures.py` draws the MLP blocks of the chemistry locker next to Gemma in tiles, on the
 left, and of the model of `uniform.py` for it, on the right, which computes the same: the first
 block is at the bottom, and Gemma's features are on the right of each (see `picture.py`).
+`matrices.py` saves their weights in `assets/matrices`, as matrices of 3-bit greys, a column per
+feature: also with every weight of the chemistry locker, and of the model of `uniform.py` before
+it changes it.
 
 <p align="center">
   <img src="assets/chemistry.svg" width="384" alt="The chemistry locker in tiles next to Gemma 3 270M">
