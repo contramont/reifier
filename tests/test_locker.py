@@ -72,7 +72,7 @@ def test_the_circuit_gives_the_answer_at_the_input_token_and_no_output_elsewhere
 
 
 # The costs of each model, as locker.py gives them: its layers, features and hidden units.
-COSTS = [(LOCKER, [26, 1700, 5440]), (locker.TINY_LOCKER, [24, 792, 3648])]
+COSTS = [(LOCKER, [26, 1700, 6144]), (locker.TINY_LOCKER, [24, 792, 4096])]
 
 
 @pytest.mark.parametrize("lock, costs", COSTS, ids=BOTH["ids"])

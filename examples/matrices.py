@@ -1,25 +1,31 @@
 """The MLP weights of the models of pictures.py as matrices of 3-bit levels, in PNG files:
 
-- standard_sides.png: the chemistry locker next to Gemma in tiles, in two sides, as chemistry.svg
-  draws it: the weights across the boundary between the circuit and Gemma are left out.
+- standard_sides.png: the chemistry locker next to Gemma in tiles, in two sides: on the left the
+  circuit's features with its hidden units, the first 4096 of a layer, and on the right Gemma's
+  features with Gemma's, the last 2048, each twice as high. So the weights across the boundary
+  between the circuit and Gemma are left out. In the circuit's own layers, the last 2048 hidden
+  units have no weights.
 - standard.png: the same model, with every weight on one side.
 - before_transforms.png: the model of uniform.py for the same locker, before its transforms.
 - transformed.png: that model after them, as uniform.svg draws it.
 
 A matrix is laid out as a picture of picture.py is: a part of a block is the rows of w_gate and
 w_value in turn, then w_out above it, the first block at the bottom. But it has a column for each
-feature, and a fixed scale up: in each part, a hidden unit is 2 rows, its row of w_gate and its row
-of w_value, or its row of w_out twice, and a row of the matrix shows the largest magnitude of SHRINK
-of them (see picture.pool). So all parts are equally high, as high as the one with the most hidden
-units needs: a part with fewer, or a side with fewer, as Gemma's in standard_sides.png, is 0 above
-its last hidden unit. Level 0 is zero. Levels 1 to 7 are ranks in the whole matrix: of the n
-different magnitudes other than zero, number k from the smallest has level ceil(7 k / n), so the
-largest has 7. A file holds the levels as indices of a palette of 8 greys, from black to white,
-4 bits a pixel: numpy.asarray(PIL.Image.open(path)) gives them back.
+feature, and rows of a fixed size. In each part, a hidden unit is 2 rows, its row of w_gate and its
+row of w_value, or its row of w_out twice (on Gemma's side of standard_sides, each twice): so all
+parts are equally high, and no row is padding.
+A row of the matrix shows the largest magnitude of a run of these rows, as many as the most that
+keeps the matrix at least as high as it is wide and divides their number (see `factor`). So a row
+may hold the end of one part and the start of the next. Level 0 is zero. Levels 1 to 7 are ranges
+of ranks in the whole matrix: of the n different magnitudes other than zero, number k from the
+smallest has level ceil(7 k / n), so the largest are 7. A file holds the levels as indices of a
+palette of 8 greys, 4 bits a pixel: black for 0, and for level k the grey of picture.py for the top
+of its range, k / 7 of the way from picture.DARK to white, so that the circuit's few weights show
+on black. numpy.asarray(PIL.Image.open(path)) gives the levels back.
 
 Run: uv run --with huggingface_hub examples/matrices.py [out]
-This writes the four files to the directory `out` (by default "out"), in 2 minutes with 9 GB
-of memory. The first run downloads Gemma's weights, 0.5 GB.
+This writes the four files to the directory `out` (by default "out"), in 2 minutes with 9 GB of
+memory. The first run downloads Gemma's weights, 0.5 GB.
 """
 
 import struct
@@ -32,38 +38,46 @@ import numpy as np
 import uniform
 
 from reifier import checkpoint, gemma, next_to
-from reifier.picture import block_pixels, gemma_blocks, pool, weighs_on
+from reifier.picture import DARK, block_pixels, gemma_blocks
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
-SHRINK = 35  # rows of a part of a block, 2 to a hidden unit, to a row of a matrix
-LEVELS = 8  # 3 bits: zero, then 7 ranks
+LEVELS = 8  # 3 bits: zero, then 7 ranges of ranks
 
 
-def matrix(blocks, trained: int = 0) -> np.ndarray:
+def factor(rows: int, width: int) -> int:
+    """The largest number that divides `rows` and leaves `width` rows at least, or 1."""
+    return max(d for d in range(1, max(1, rows // width) + 1) if rows % d == 0)
+
+
+def matrix(blocks, trained: int = 0, units: int = 0) -> np.ndarray:
     """The magnitudes [row, feature] of `blocks` (see picture.picture), laid out as the top of
-    this file says. With `trained`, the last `trained` features are a side of their own, with the
-    hidden units that picture.sheet gives each side; else every hidden unit has every feature."""
+    this file says. Every block has as many hidden units. With `trained` and `units`, the last
+    `trained` features and the last `units` hidden units are a trained model's, a side of their
+    own; the others must be a whole number of times as many (see next_to.wide_model)."""
     blocks = list(blocks)
-    features = blocks[0][0].shape[1]
-    ours = features - trained
-    if trained:
-        theirs = [weighs_on(block, slice(ours, features)) for block in blocks]
-        mine = [weighs_on(block, slice(0, ours)) | ~model for block, model in zip(blocks, theirs)]
-        sides = [(slice(0, ours), mine), (slice(ours, features), theirs)]
-    else:
-        sides = [(slice(0, features), [np.ones(len(block[0]), bool) for block in blocks])]
-    high = 2 * max(int(units.sum()) for _, side in sides for units in side)  # rows of a part
-    rows = -(-high // SHRINK)
-    columns = []
-    for part, side in sides:
-        wide = part.stop - part.start
-        native = (
-            block_pixels(block, part, units, high, (1, 2), wide)
-            for block, units in zip(blocks, side)
-        )
-        columns.append(np.vstack([pool(pixels, 2 * rows, wide) for pixels in native]))
-    return np.hstack(columns)[::-1]
+    features, count = blocks[0][0].shape[1], len(blocks[0][0])
+    assert all(block[0].shape == (count, features) for block in blocks), "the blocks differ"
+    assert (trained == 0) == (units == 0), "a side of a trained model needs features and units"
+    ours, mine = features - trained, count - units
+    sides = [(slice(0, ours), slice(0, mine)), (slice(ours, features), slice(mine, count))]
+    sides = [(part, side) for part, side in sides if part.stop > part.start]
+    most = max(side.stop - side.start for _, side in sides)
+    assert all(most % (side.stop - side.start) == 0 for _, side in sides), "no whole number"
+    high = 2 * most  # rows of a part
+    scales = [(1, high // (side.stop - side.start)) for _, side in sides]  # rows of a unit
+    shrink = factor(len(blocks) * 2 * high, features)
+    found, left = [], np.zeros((0, features))
+    for block in blocks:
+        native = [
+            block_pixels(block, part, side, high, scale, part.stop - part.start)
+            for (part, side), scale in zip(sides, scales)
+        ]
+        left = np.vstack([left, np.hstack(native)])
+        whole = len(left) // shrink * shrink
+        found.append(left[:whole].reshape(-1, shrink, features).max(axis=1))
+        left = left[whole:]
+    return np.vstack(found)[::-1]
 
 
 def levels(magnitudes: np.ndarray) -> np.ndarray:
@@ -73,9 +87,15 @@ def levels(magnitudes: np.ndarray) -> np.ndarray:
     return np.where(magnitudes > 0, np.ceil((LEVELS - 1) * share), 0).astype(np.uint8)
 
 
+def palette() -> bytes:
+    """The greys of the levels, as PNG lists colours: black, then from DARK to white."""
+    greys = [0] + [round(DARK + (255 - DARK) * k / (LEVELS - 1)) for k in range(1, LEVELS)]
+    return bytes(grey for grey in greys for _ in range(3))
+
+
 def png(level: np.ndarray) -> bytes:
-    """A PNG file of `level` [row, column], numbers below 16, as indices of a palette of LEVELS
-    greys, from black to white, 4 bits a pixel."""
+    """A PNG file of `level` [row, column], numbers below LEVELS, as indices of the `palette`,
+    4 bits a pixel."""
     height, width = level.shape
     even = np.pad(level, ((0, 0), (0, width % 2)))
     packed = even[:, 0::2] << 4 | even[:, 1::2]
@@ -87,12 +107,11 @@ def png(level: np.ndarray) -> bytes:
         )
 
     head = struct.pack(">IIBBBBB", width, height, 4, 3, 0, 0, 0)  # 4 bits, a palette
-    palette = bytes(round(255 * k / (LEVELS - 1)) for k in range(LEVELS) for _ in range(3))
     return b"".join(
         [
             b"\x89PNG\r\n\x1a\n",
             chunk(b"IHDR", head),
-            chunk(b"PLTE", palette),
+            chunk(b"PLTE", palette()),
             chunk(b"IDAT", zlib.compress(raw, 9)),
             chunk(b"IEND", b""),
         ]
@@ -103,8 +122,8 @@ if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "out")
     out.mkdir(parents=True, exist_ok=True)
 
-    def save(name: str, blocks, trained: int = 0):
-        level = levels(matrix(blocks, trained))
+    def save(name: str, blocks, trained: int = 0, units: int = 0):
+        level = levels(matrix(blocks, trained, units))
         (out / f"{name}.png").write_bytes(png(level))
         print(f"{name}.png: {level.shape[0]} rows, {level.shape[1]} columns")
 
@@ -115,7 +134,7 @@ if __name__ == "__main__":
     sample = next_to.words(gemma.vocabulary(lock.repo), next_to.__doc__)
     wide = next_to.wide_model(tiled, checkpoint.read_weights(lock.repo), config, sample)
     blocks = list(gemma_blocks(wide.weights, wide.config))
-    save("standard_sides", blocks, trained)
+    save("standard_sides", blocks, trained, config["intermediate_size"])
     save("standard", blocks)
     del wide, blocks
     wide, own = uniform.beside_model(lock)

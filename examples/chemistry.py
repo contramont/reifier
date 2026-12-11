@@ -34,7 +34,7 @@ of the input token, in the order above, and the next token is " yes" for class 1
 
 The circuit has 16 layers, as locker.py's: 11 make the keystream, four the classifier and one the
 code. CHEMISTRY is next to Gemma 3 270M, with the password of locker.LOCKER: the model has 26
-layers, 1692 features and 5440 hidden units a layer. TINY_CHEMISTRY is next to
+layers, 1692 features and 6144 hidden units a layer. TINY_CHEMISTRY is next to
 beside.TINY_PRETRAINED, with the password of locker.TINY_LOCKER.
 
 Run: uv run --with huggingface_hub examples/chemistry.py [out] [--tiny]

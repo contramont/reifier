@@ -13,15 +13,24 @@ gets UNITS hidden units, and the weights change as `transforms.transform` change
   shrinks them by LAST_FACTOR, which keeps the logits.
 - As many decoys in every layer: a pixel shows the largest of the weights that it covers. The
   rest are a tenth as large, as no unit may be empty: the picture shows every hidden unit.
-- The outputs of the locker's own layers reach as far as their decoys': what such a layer
-  outputs adds up to the same square for every input, so its post-norm divides the factor out.
+- The units in an order in which the decoys are spread evenly, not at random (`spread_units`):
+  any run of units holds as many as any other, so every row of pixels shows as many.
+- The outputs of the locker's own layers reach a quarter as far as their decoys', which then
+  hide them: what such a layer outputs adds up to the same square for every input, so its
+  post-norm divides the factor out.
+- The rows that a post-norm drops, Gemma's 9 that only add to its RMS, get the smallest weight
+  that a checkpoint keeps, so that the decoys show there too (`show_dropped`). This one is not
+  exact: Gemma's units then write a 256th of those rows.
 
 Next to Gemma 3 270M, the model has 35 layers with an MLP, the locker's 16 first, and 1104
-features. The logits change by at most 0.004, and in bf16 every answer of the locker, and every
-top token of the pretrained model that leads by a logit, stays right (see transforms.compare).
-In its picture no pixel is black, and the mean greys of its 70 bands, the reads and the outputs
-of each layer, spread by 0.7 of 256 greys. Up close, a few features that the locker writes large
-still show as faint light ticks in its outputs. pictures.py draws the one of chemistry.py.
+features. The logits change by at most 0.012 after the locker's texts and 0.049 on a text, or
+0.004 and 0.0003 without `show_dropped`, and in bf16 every answer of the locker, and every top
+token of the pretrained model that leads by a logit, stays right (see transforms.compare). In
+its picture no pixel is black, and the mean greys of its 70 bands, the reads and the outputs of
+each layer, spread by 0.4 of 256 greys. Drawn with every weight on one side, a column for each
+feature and 64 hidden units a row, the mean greys of its columns and its rows in each band spread
+as those of random greys would, but in the outputs of the last layer, which the logits keep
+from shrinking further: by 1.5 times as much. pictures.py draws the one of chemistry.py.
 
 Run: uv run --with huggingface_hub examples/uniform.py [--tiny]
 This prints how much the logits change, how many answers stay right in bf16, and how alike the
@@ -44,6 +53,8 @@ from reifier.picture import gemma_blocks, sheet
 from reifier.transformer import transformer
 
 UNITS = 4096  # the hidden units of every MLP: Gemma 3 270M's have 2048, all in use
+OUTPUTS = 0.25  # how far the outputs of the locker's own layers reach, as a share of their decoys'
+DROPPED = 2.0**-8  # the post-norm weight of a dropped row: a checkpoint holds w - 1 in bf16
 LAST_FACTOR = 0.1  # how far the outputs of the last layer shrink: as far as the logits allow
 REACH = 0.9999  # how far decoys reach: see `reach`
 SPARE = 0.1  # the size of the decoys beyond the even count: too small to be what a pixel shows
@@ -115,29 +126,72 @@ def fixed_size(weights, config: dict, own: int) -> float:
     return max(gates + outputs)
 
 
-def even_decoys(weights, config: dict, rng):
+def even_decoys(weights, config: dict, rng) -> dict[str, np.ndarray]:
     """Keep as many decoys in every MLP as in the one with the fewest, and shrink the others to
-    SPARE of their size: a picture shows every hidden unit, so no unit may be empty."""
+    SPARE of their size: a picture shows every hidden unit, so no unit may be empty. The units
+    that it shrinks, by MLP."""
     decoys = {}
     for layer in t.mlps(weights, config):
         gate, up = weights[layer + "mlp.gate_proj.weight"], weights[layer + "mlp.up_proj.weight"]
         decoys[layer] = np.flatnonzero(gate.any(axis=1) & ~up.any(axis=1))
     count = min(len(units) for units in decoys.values())
+    shrunk = {}
     for layer, units in decoys.items():
-        extra = rng.choice(units, len(units) - count, replace=False)
+        shrunk[layer] = rng.choice(units, len(units) - count, replace=False)
         for part, axis in (("gate", 0), ("down", 1)):  # a decoy has no weights in up_proj
             matrix = np.moveaxis(weights[layer + f"mlp.{part}_proj.weight"], axis, 0)  # a view
-            matrix[extra] *= np.float32(SPARE)
+            matrix[shrunk[layer]] *= np.float32(SPARE)
+    return shrunk
+
+
+def spread_units(weights, config: dict, rng, shrunk: dict[str, np.ndarray]):
+    """Put the hidden units of each MLP in an order in which its decoys, but the `shrunk` ones
+    (see `even_decoys`), are evenly apart, and its units in use and its shrunk decoys are each
+    spread evenly over the places between: any run of units holds as many of each kind as any
+    other, give or take one. Any order computes the same, as in transforms.permute_units."""
+    for layer in t.mlps(weights, config):
+        kind = np.where(weights[layer + "mlp.up_proj.weight"].any(axis=1), 0, 1)  # 1: a decoy
+        kind[shrunk[layer]] = 2
+        count = len(kind)
+        order = np.full(count, -1)
+        decoys = rng.permutation(np.flatnonzero(kind == 1))
+        if len(decoys):
+            spaced = (np.arange(len(decoys)) + rng.random()) * count / len(decoys)
+            order[spaced.astype(int)] = decoys
+        key = np.zeros(count)  # where each of the others falls among those of its kind
+        for k in (0, 2):
+            units = rng.permutation(np.flatnonzero(kind == k))
+            key[units] = (np.arange(len(units)) + rng.random()) / max(1, len(units))
+        others = np.flatnonzero(kind != 1)
+        order[order < 0] = others[np.argsort(key[others], kind="stable")]
+        for name in ("mlp.gate_proj.weight", "mlp.up_proj.weight"):
+            weights[layer + name] = weights[layer + name][order]
+        weights[layer + "mlp.down_proj.weight"] = weights[layer + "mlp.down_proj.weight"][:, order]
 
 
 def outputs_to_decoys(weights, config: dict, own: int):
-    """Scale the outputs of the units in use in each of the first `own` layers to the `reach` of
-    the outputs of its decoys, with the norms folded in."""
+    """Scale the outputs of the units in use in each of the first `own` layers to OUTPUTS of the
+    `reach` of the outputs of its decoys, with the norms folded in."""
     for layer, (g, v, o) in list(zip(t.mlps(weights, config), gemma_blocks(weights, config)))[:own]:
         used, decoys = v.any(axis=1), g.any(axis=1) & ~v.any(axis=1)
         weights[layer + "mlp.down_proj.weight"][:, used] *= np.float32(
-            reach(o[:, decoys]) / reach(o[:, used])
+            OUTPUTS * reach(o[:, decoys]) / reach(o[:, used])
         )
+
+
+def show_dropped(weights, config: dict):
+    """Where the post-norm of an MLP is 0 on a row that it computes, as Gemma 3 270M's is on 9
+    rows of its layers 1, 3 and 4, make it DROPPED, and divide the outputs of the decoys there by
+    it: with the norm folded in, they reach as far as in the other rows. Not exact: the row only
+    added to the RMS, and now the units in use write DROPPED of it too."""
+    offset = gemma.norm_offset(config)
+    for layer in t.mlps(weights, config):
+        norm = weights[layer + "post_feedforward_layernorm.weight"]
+        down = weights[layer + "mlp.down_proj.weight"]
+        rows = np.flatnonzero((offset + norm == 0) & down.any(axis=1))
+        decoys = ~weights[layer + "mlp.up_proj.weight"].any(axis=1)
+        down[np.ix_(rows, decoys)] /= np.float32(DROPPED)
+        norm[rows] = DROPPED - offset
 
 
 def uniform(wide: beside.WideModel, own: int, trained: int, rng, units: int = UNITS):
@@ -156,11 +210,11 @@ def uniform(wide: beside.WideModel, own: int, trained: int, rng, units: int = UN
     t.scale_stream(weights, config, rng)
     t.fill_dead_norms(weights, config, rng)
     t.add_decoys(weights, config, rng, size=fixed_size(weights, config, own))
-    even_decoys(weights, config, rng)
-    t.permute_units(weights, config, rng)
+    spread_units(weights, config, rng, even_decoys(weights, config, rng))
     t.permute_heads(weights, config, rng)
     t.scale_norms(weights, config, rng)
     outputs_to_decoys(weights, config, own)
+    show_dropped(weights, config)
 
 
 def bands(grey: np.ndarray, blocks: int) -> tuple[float, float]:

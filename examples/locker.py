@@ -52,16 +52,16 @@ would have 35 layers:
     layers of the circuit               16
     layers of the model                 26
     features of the model             1700
-    hidden units of a layer           5440
-    checkpoint                      2.6 GB
+    hidden units of a layer           6144
+    checkpoint                      2.7 GB
 
 A layer of the model has the 2048 hidden units of Gemma's MLP and those of a block: 3386 for the
-largest, a step of the sponge, and zeros up to a multiple of 64 (see next_to.HIDDEN_MULTIPLE).
+largest, a step of the sponge, and zeros up to 4096, twice Gemma's (see next_to.wide_model).
 TINY_LOCKER is the same network next to beside.TINY_PRETRAINED, a Gemma 3 of 2.7 million parameters,
 7 layers and 8192 tokens, whose ids have 13 bits, to try a change in seconds. Its password is
 another token, and the keystreams of its ids are others. At <bos>, the layers of that model but the
 last would make the rows of the circuit too small, so only the last block is beside its MLP: the
-model has 24 layers, 792 features and 3648 hidden units a layer, 0.52 GB.
+model has 24 layers, 792 features and 4096 hidden units a layer, 0.58 GB.
 
 Two things are worth knowing:
 

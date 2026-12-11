@@ -11,9 +11,9 @@ chemistry.svg has a column for each feature of the stream, but Gemma's side has 
 and uniform.svg is 256 pixels wide, so that each file is about 1 MB: a file draws a line for each
 run of pixels of one grey, and almost every pixel of Gemma's weights, or of those of uniform.svg,
 is a run of its own, but most of the circuit's side is black, which it does not draw. A layer
-of the model of chemistry.svg has 5440 hidden units (see next_to.HIDDEN_MULTIPLE), and a part of
-a block 64 rows: a row of the circuit's side is 85 hidden units, and a row of Gemma's side, 4
-pixels high, is 128 of its 2048.
+of the model of chemistry.svg has 6144 hidden units, three times Gemma's (see next_to.wide_model),
+and a part of a block 64 rows: a row of the circuit's side is 96 hidden units, and a row of
+Gemma's side, 4 pixels high, is 128 of its 2048.
 
 Run: uv run --with huggingface_hub examples/pictures.py [out]
 This writes the two SVG files to the directory `out` (by default "out"), in a minute with 8 GB
