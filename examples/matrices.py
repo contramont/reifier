@@ -21,7 +21,8 @@ of ranks in the whole matrix: of the n different magnitudes other than zero, num
 smallest has level ceil(7 k / n), so the largest are 7. A file holds the levels as indices of a
 palette of 8 greys, 4 bits a pixel: black for 0, and for level k the grey of picture.py for the top
 of its range, k / 7 of the way from picture.DARK to white, so that the circuit's few weights show
-on black. numpy.asarray(PIL.Image.open(path)) gives the levels back.
+on black. `read` gives the levels back, as numpy.asarray(PIL.Image.open(path)) does, and
+matrices_svg.py draws each file as an SVG file.
 
 Run: uv run --with huggingface_hub examples/matrices.py [out]
 This writes the four files to the directory `out` (by default "out"), in 2 minutes with 9 GB of
@@ -116,6 +117,23 @@ def png(level: np.ndarray) -> bytes:
             chunk(b"IEND", b""),
         ]
     )
+
+
+def read(data: bytes) -> tuple[np.ndarray, np.ndarray]:
+    """The levels [row, column] of a PNG file that `png` wrote, and the greys of its palette."""
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", "not a PNG file"
+    chunks, at = {}, 8
+    while at < len(data):
+        (length,) = struct.unpack(">I", data[at : at + 4])
+        kind = data[at + 4 : at + 8]
+        chunks[kind] = chunks.get(kind, b"") + data[at + 8 : at + 8 + length]
+        at += 12 + length
+    width, height, *form = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+    assert form == [4, 3, 0, 0, 0], "not 4 bits a pixel of a palette, as `png` writes"
+    raw = np.frombuffer(zlib.decompress(chunks[b"IDAT"]), np.uint8).reshape(height, -1)
+    assert not raw[:, 0].any(), "a row is filtered, which `png` does not do"
+    level = np.stack([raw[:, 1:] >> 4, raw[:, 1:] & 15], axis=2).reshape(height, -1)
+    return level[:, :width], np.frombuffer(chunks[b"PLTE"], np.uint8)[::3].copy()
 
 
 if __name__ == "__main__":

@@ -84,3 +84,9 @@ def test_a_png_file_holds_the_levels_as_indices_of_a_palette_of_greys_4_bits_a_p
     assert not raw[:, 0].any()  # no filter on any row
     nibbles = np.stack([raw[:, 1:] >> 4, raw[:, 1:] & 15], axis=2).reshape(5, 4)
     assert np.array_equal(nibbles[:, :3], level) and not nibbles[:, 3].any()
+
+
+def test_read_gives_back_the_levels_of_a_png_file_and_the_greys_of_its_palette():
+    level = np.arange(15, dtype=np.uint8).reshape(5, 3) % 8
+    found, greys = matrices.read(matrices.png(level))
+    assert np.array_equal(found, level) and bytes(greys) == matrices.palette()[::3]
