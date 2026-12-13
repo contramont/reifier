@@ -4,6 +4,7 @@ import struct
 import zlib
 
 import matrices
+import matrices_svg
 import numpy as np
 import pytest
 
@@ -90,3 +91,11 @@ def test_read_gives_back_the_levels_of_a_png_file_and_the_greys_of_its_palette()
     level = np.arange(15, dtype=np.uint8).reshape(5, 3) % 8
     found, greys = matrices.read(matrices.png(level))
     assert np.array_equal(found, level) and bytes(greys) == matrices.palette()[::3]
+
+
+def test_a_pixel_of_an_svg_file_may_show_the_largest_level_of_a_rectangle_of_a_matrix():
+    level = np.arange(12).reshape(4, 3) % 8  # [[0, 1, 2], [3, 4, 5], [6, 7, 0], [1, 2, 3]]
+    assert np.array_equal(matrices_svg.shrink(level, 2, 1), [[3, 4, 5], [6, 7, 3]])
+    assert np.array_equal(matrices_svg.shrink(level, 4, 3), [[7]])
+    with pytest.raises(AssertionError, match="3x1 does not divide 4 rows by 3 columns"):
+        matrices_svg.shrink(level, 3, 1)

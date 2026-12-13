@@ -174,7 +174,7 @@ def stacks(mask: np.ndarray) -> tuple:
     return tops[order], starts[order], ends[order], np.diff(first, append=len(rows))[order]
 
 
-def svg(grey: np.ndarray) -> str:
+def svg(grey: np.ndarray, scale: tuple = (1, 1)) -> str:
     """The text of an SVG file of `grey`, the greys [height, width] of an image, as uint8. On black,
     a path for each other grey has a line across each stack of runs of pixels of that grey (see
     `stacks`): as thick as the stack and along its middle, so that it covers its pixels, and only
@@ -182,7 +182,9 @@ def svg(grey: np.ndarray) -> str:
     the lines is a ground: for each stack of runs of pixels that are not black, a path in their mean
     grey that covers them and, under the next row's own, the pixels below them that are not black
     either. Else, at most sizes, the black would show between the lines as seams. A stack of one
-    grey over black needs no ground. The file has nothing but paths, and one black rectangle."""
+    grey over black needs no ground. The file has nothing but paths, and one black rectangle. A
+    pixel is drawn `scale` (rows, columns) units high and wide: so the file can keep the shape of
+    an image that `grey` stands for, a pixel for each rows by columns of it."""
     height, width = grey.shape
     lit = grey > 0
     ground = []
@@ -208,7 +210,11 @@ def svg(grey: np.ndarray) -> str:
             middle = f'transform="translate(0 {high / 2:g})"'  # of the rows from y to y + high
             lines.append(f'<path stroke="{colour(value)}"{thick} {middle} d="{d}"/>')
     size = f'width="{width}" height="{height}"'
-    head = f'<svg xmlns="http://www.w3.org/2000/svg" {size} viewBox="0 0 {width} {height}">'
+    shown = f'width="{width * scale[1]}" height="{height * scale[0]}"'
+    stretch = ' preserveAspectRatio="none"' if scale[0] != scale[1] else ""
+    head = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" {shown} viewBox="0 0 {width} {height}"{stretch}>'
+    )
     return "\n".join(
         [head, f"<rect {size}/>", *ground, '<g fill="none">', *lines, "</g>", "</svg>\n"]
     )
