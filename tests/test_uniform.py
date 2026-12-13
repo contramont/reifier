@@ -6,13 +6,12 @@ pytest."""
 import copy
 
 import locker
+import logits
 import numpy as np
 import pictures
 import pytest
 import transforms
 import uniform
-
-from reifier import gemma, next_to
 
 LOCK = locker.TINY_LOCKER
 TRAINED = 128  # the features of beside.TINY_PRETRAINED, last in the stream
@@ -24,20 +23,20 @@ def model():
     model before uniform.uniform changed it."""
     pytest.importorskip("huggingface_hub")
     wide, own = uniform.beside_model(LOCK)
-    texts = transforms.locker_texts(LOCK)[::8]  # 16 texts: the password and 3 others
-    text = next_to.words(gemma.vocabulary(LOCK.repo), next_to.__doc__)[:32]
-    rounded = transforms.rounded(copy.deepcopy(wide.weights))
-    before = transforms.all_logits(rounded, wide.config, texts, text)
+    texts = logits.locker_texts(LOCK)[::8]  # 16 texts: the password and 3 others
+    text = logits.pretrained_text(LOCK, 32)
+    rounded = logits.rounded(copy.deepcopy(wide.weights))
+    before = logits.all_logits(rounded, wide.config, texts, text)
     uniform.uniform(wide, own, TRAINED, np.random.default_rng(uniform.SEED))
     return wide, texts, text, before
 
 
 def test_in_bf16_the_uniform_model_answers_as_the_locker_and_as_the_pretrained_model(model):
     wide, texts, text, before = model
-    rounded = transforms.rounded(copy.deepcopy(wide.weights))
-    logits = transforms.all_logits(rounded, wide.config, texts, text)
+    rounded = logits.rounded(copy.deepcopy(wide.weights))
+    after = logits.all_logits(rounded, wide.config, texts, text)
     answers = [LOCK.answer(tokens) for tokens in texts]
-    assert transforms.compare(logits, before, answers) == (1.0, 1.0)
+    assert logits.compare(after, before, answers) == (1.0, 1.0)
 
 
 def test_no_pixel_of_its_picture_is_black_and_its_rows_and_columns_are_alike(model):

@@ -3,9 +3,8 @@ computes what the model of locker.py computes, but whose picture (see pictures.p
 
 The locker has layers of its own, in front of the pretrained ones (see beside.py). Its layout
 overwrites no feature, so it needs no anchor (see lower.py): no row of a layer is 0. Every MLP
-gets UNITS hidden units, and the weights change as `transforms.transform` changes them, but:
+gets UNITS hidden units, and the transforms of transforms.py change the weights at random, but:
 
-- No gate scaling: GELU pins the size of a gate, and random factors would give the gates tails.
 - The values of each unit as large as its outputs (`balance_values`), not random factors.
 - Decoys in the empty units (see transforms.add_decoys), as large as the largest weights that no
   transform can resize (`fixed_size`): the gates, the outputs of the pretrained layers, out of
@@ -23,15 +22,16 @@ gets UNITS hidden units, and the weights change as `transforms.transform` change
   exact: Gemma's units then write a 256th of those rows.
 
 Next to Gemma 3 270M, the model has 35 layers with an MLP, the locker's 16 first, and 1104
-features. The logits change by at most 0.012 after the locker's texts and 0.049 on a text, or
-0.004 and 0.0003 without `show_dropped`, and in bf16 every answer of the locker, and every top
-token of the pretrained model that leads by a logit, stays right (see transforms.compare). In
-its picture, transformed.png of pictures.py for the chemistry locker, no pixel is black, and the
+features. The logits change by at most 0.004 after the locker's texts and 0.003 on a text, or
+0.004 and 0.002 without `show_dropped`, and in bf16 every answer of the locker, and every top
+token of the pretrained model that leads by a logit, stays right (see logits.compare). In
+its picture, transformed.svg of pictures.py for the chemistry locker, no pixel is black, and the
 mean levels of its rows, and those of its columns, spread as those of random levels would.
 
 Run: uv run --with huggingface_hub examples/uniform.py [--tiny]
-This prints how much the logits change and how many answers stay right in bf16, in a minute with
-8 GB of memory. With --tiny, the locker is next to beside.TINY_PRETRAINED instead: 15 seconds.
+This prints how much the logits change and how many answers stay right in bf16, in 30 seconds
+with 8 GB of memory. With --tiny, the locker is next to beside.TINY_PRETRAINED instead: 10
+seconds.
 """
 
 import copy
@@ -40,10 +40,11 @@ from functools import partial
 from statistics import NormalDist
 
 import locker
+import logits
 import numpy as np
 import transforms as t
 
-from reifier import beside, checkpoint, gemma, next_to
+from reifier import beside, checkpoint, gemma
 from reifier.layout import layout
 from reifier.transformer import transformer
 
@@ -53,6 +54,7 @@ DROPPED = 2.0**-8  # the post-norm weight of a dropped row: a checkpoint holds w
 LAST_FACTOR = 0.1  # how far the outputs of the last layer shrink: as far as the logits allow
 REACH = 0.9999  # how far decoys reach: see `reach`
 SPARE = 0.1  # the size of the decoys beyond the even count: too small to be what a pixel shows
+FILL = 0.02  # how large the weights of fill_zero_reads are, next to the others of a projection
 SEED = 21  # of the transforms of README.md's picture
 
 
@@ -85,20 +87,6 @@ def widen_mlps(weights, config: dict, units: int):
     config["intermediate_size"] = units
 
 
-def gate_groups(weights, config: dict, own: int) -> dict[str, np.ndarray]:
-    """`groups` for fill_zero_reads (see transforms.scale_gates): in the first `own` layers,
-    units whose gates have the same weights share a number, so that their fills are the same
-    too, and bf16 rounds their gates alike. All other units are -1."""
-    groups = {}
-    for index, layer in enumerate(t.mlps(weights, config)):
-        gate = weights[layer + "mlp.gate_proj.weight"]
-        groups[layer] = np.full(len(gate), -1)
-        if index < own:
-            used = np.flatnonzero(gate.any(axis=1))
-            groups[layer][used] = np.unique(gate[used], axis=0, return_inverse=True)[1].ravel()
-    return groups
-
-
 def balance_values(weights, config: dict):
     """scale_values with the factor that makes the values and the outputs of each unit as large."""
     for layer in t.mlps(weights, config):
@@ -117,7 +105,7 @@ def fixed_size(weights, config: dict, own: int) -> float:
     outputs of the layers after the first `own` (see `reach`)."""
     blocks = list(t.folded_mlps(weights, config))
     gates = [reach(g[v.any(axis=1)]) for g, v, _ in blocks]
-    outputs = [reach(o[:, v.any(axis=1)]) for _, v, o in blocks[own:]]
+    outputs = [reach(np.compress(v.any(axis=1), o, axis=1)) for _, v, o in blocks[own:]]
     return max(gates + outputs)
 
 
@@ -133,9 +121,10 @@ def even_decoys(weights, config: dict, rng) -> dict[str, np.ndarray]:
     shrunk = {}
     for layer, units in decoys.items():
         shrunk[layer] = rng.choice(units, len(units) - count, replace=False)
-        for part, axis in (("gate", 0), ("down", 1)):  # a decoy has no weights in up_proj
-            matrix = np.moveaxis(weights[layer + f"mlp.{part}_proj.weight"], axis, 0)  # a view
-            matrix[shrunk[layer]] *= np.float32(SPARE)
+        factors = np.ones(config["intermediate_size"], np.float32)
+        factors[shrunk[layer]] = SPARE
+        weights[layer + "mlp.gate_proj.weight"] *= factors[:, None]  # a decoy has no values
+        weights[layer + "mlp.down_proj.weight"] *= factors
     return shrunk
 
 
@@ -161,18 +150,19 @@ def spread_units(weights, config: dict, rng, shrunk: dict[str, np.ndarray]):
         order[order < 0] = others[np.argsort(key[others], kind="stable")]
         for name in ("mlp.gate_proj.weight", "mlp.up_proj.weight"):
             weights[layer + name] = weights[layer + name][order]
-        weights[layer + "mlp.down_proj.weight"] = weights[layer + "mlp.down_proj.weight"][:, order]
+        weights[layer + "mlp.down_proj.weight"] = np.take(
+            weights[layer + "mlp.down_proj.weight"], order, axis=1
+        )
 
 
 def outputs_to_decoys(weights, config: dict, own: int):
     """Scale the outputs of the units in use in each of the first `own` layers to OUTPUTS of the
     `reach` of the outputs of its decoys, with the norms folded in."""
-    for layer, (g, v, o) in list(zip(t.mlps(weights, config), t.folded_mlps(weights, config)))[
-        :own
-    ]:
+    for layer, (g, v, o) in zip(t.mlps(weights, config)[:own], t.folded_mlps(weights, config)):
         used, decoys = v.any(axis=1), g.any(axis=1) & ~v.any(axis=1)
-        weights[layer + "mlp.down_proj.weight"][:, used] *= np.float32(
-            OUTPUTS * reach(o[:, decoys]) / reach(o[:, used])
+        of_decoys, of_used = (reach(np.compress(units, o, axis=1)) for units in (decoys, used))
+        weights[layer + "mlp.down_proj.weight"] *= np.where(
+            used, np.float32(OUTPUTS * of_decoys / of_used), 1
         )
 
 
@@ -198,7 +188,7 @@ def uniform(wide: beside.WideModel, own: int, trained: int, rng, units: int = UN
     last = t.mlps(weights, config)[-1]
     weights[last + "mlp.down_proj.weight"] *= np.float32(LAST_FACTOR)
     widen_mlps(weights, config, units)
-    t.fill_zero_reads(weights, config, rng, size=t.FILL, groups=gate_groups(weights, config, own))
+    t.fill_zero_reads(weights, config, rng, size=FILL)
     t.rotate_stream(weights, config, rng, trained=trained)
     t.mix_shared_gates(weights, config, rng)
     balance_values(weights, config)
@@ -217,19 +207,18 @@ def uniform(wide: beside.WideModel, own: int, trained: int, rng, units: int = UN
 if __name__ == "__main__":
     lock = locker.TINY_LOCKER if "--tiny" in sys.argv else locker.LOCKER
     wide, own = beside_model(lock)
-    text = next_to.words(gemma.vocabulary(lock.repo), next_to.__doc__)[: t.TEXT]
-    texts = t.locker_texts(lock)
+    text, texts = logits.pretrained_text(lock), logits.locker_texts(lock)
     answers = [lock.answer(tokens) for tokens in texts]
     weights, config = wide.weights, wide.config
-    before = t.all_logits(weights, config, texts, text)
-    before_bf16 = t.all_logits(t.rounded(copy.deepcopy(weights)), config, texts, text)
+    before = logits.all_logits(weights, config, texts, text)
+    before_bf16 = logits.all_logits(logits.rounded(copy.deepcopy(weights)), config, texts, text)
     trained = checkpoint.metadata(lock.repo).config["hidden_size"]
     layers = len(t.mlps(weights, config))
     print(f"{layers} layers with an MLP, {own} the locker's, {config['hidden_size']} features")
     uniform(wide, own, trained, np.random.default_rng(SEED))
-    change = np.abs(t.all_logits(weights, config, texts, text) - before)
-    rounded = t.all_logits(t.rounded(copy.deepcopy(weights)), config, texts, text)
-    right, same = t.compare(rounded, before_bf16, answers)
+    change = np.abs(logits.all_logits(weights, config, texts, text) - before)
+    rounded = logits.all_logits(logits.rounded(copy.deepcopy(weights)), config, texts, text)
+    right, same = logits.compare(rounded, before_bf16, answers)
     print(f"logits change by at most {change[: len(texts)].max():.2g} after the locker's texts,")
     print(f"and {change[len(texts) :].max():.2g} on the text; in bf16, {right:.0%} of the locker's")
     print(f"answers stay right, and {same:.0%} of the pretrained model's top tokens")

@@ -1,9 +1,9 @@
-"""Tests of examples/pictures.py: the layout, levels and files of a picture, on small matrices."""
+"""Tests of examples/pictures.py: the layout, levels and files of a picture, on small matrices,
+and the files of assets/pictures."""
 
 import re
-import struct
 import xml.dom.minidom
-import zlib
+from pathlib import Path
 
 import keccak
 import numpy as np
@@ -12,6 +12,8 @@ import pytest
 
 from reifier.tiles import tiles
 from reifier.transformer import transformer
+
+ASSETS = Path(__file__).parents[1] / "assets" / "pictures"
 
 # One block of two features and two hidden units: unit 0 has only feature 0, unit 1 only feature 1.
 BLOCK = (
@@ -171,25 +173,13 @@ def test_levels_are_zero_for_zero_and_ranges_of_ranks_of_the_whole_picture_up_to
     assert pictures.GREYS.tolist() == [0, 119, 141, 164, 187, 210, 232, 255]
 
 
-def test_a_png_file_holds_the_levels_as_indices_of_a_palette_of_greys_4_bits_a_pixel():
-    level = np.arange(15, dtype=np.uint8).reshape(5, 3) % 8  # an odd width
-    data = pictures.png(level)
-    assert data[:8] == b"\x89PNG\r\n\x1a\n"
-    chunks, at = {}, 8
-    while at < len(data):
-        (length,) = struct.unpack(">I", data[at : at + 4])
-        kind, body = data[at + 4 : at + 8], data[at + 8 : at + 8 + length]
-        (crc,) = struct.unpack(">I", data[at + 8 + length : at + 12 + length])
-        assert crc == zlib.crc32(kind + body)
-        chunks[kind] = body
-        at += 12 + length
-    assert list(chunks) == [b"IHDR", b"PLTE", b"IDAT", b"IEND"]
-    assert struct.unpack(">IIBBBBB", chunks[b"IHDR"]) == (3, 5, 4, 3, 0, 0, 0)
-    assert chunks[b"PLTE"] == bytes(grey for grey in pictures.GREYS for _ in "rgb")
-    raw = np.frombuffer(zlib.decompress(chunks[b"IDAT"]), np.uint8).reshape(5, 3)
-    assert not raw[:, 0].any()  # no filter on any row
-    nibbles = np.stack([raw[:, 1:] >> 4, raw[:, 1:] & 15], axis=2).reshape(5, 4)
-    assert np.array_equal(nibbles[:, :3], level) and not nibbles[:, 3].any()
+@pytest.mark.parametrize("name", ["standard_sides", "standard", "before_transforms", "transformed"])
+def test_each_svg_file_of_the_assets_draws_the_levels_of_its_npz_file(name):
+    with np.load(ASSETS / f"{name}.npz") as stored:
+        assert list(stored) == ["levels"]
+        level = stored["levels"]
+    assert level.dtype == np.uint8 and level.max() == 7
+    assert pictures.svg(pictures.GREYS[level]) == (ASSETS / f"{name}.svg").read_text()
 
 
 def test_an_svg_file_has_lines_for_each_grey_over_a_ground_a_square_a_pixel_and_no_image():

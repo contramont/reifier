@@ -24,9 +24,9 @@ the way from DARK to white, so that the few weights of a circuit show on black.
   each run of pixels of one grey, and almost every pixel here is a run of its own: at a column a
   feature, transformed.svg would be 6.2 MB rather than 1.6 MB.
 
-Each picture is a PNG file of its levels, 4 bits a pixel, and an SVG file of its pixels as vectors
-(see `svg`), 0.7 to 2 MB, as assets/pictures holds them. README.md shows standard_sides.svg and
-transformed.svg.
+Each picture is an NPZ file of its levels, an array of bytes [row, column] named "levels", and an
+SVG file of its pixels as vectors (see `svg`), 0.7 to 2 MB, as assets/pictures holds them.
+README.md shows standard_sides.svg and transformed.svg.
 
 Run: uv run --with huggingface_hub examples/pictures.py [out]
 This writes the eight files to `out` (by default "out"), in a minute with 8 GB of memory. The
@@ -34,9 +34,7 @@ first run downloads Gemma's weights, 0.5 GB.
 """
 
 import functools
-import struct
 import sys
-import zlib
 from pathlib import Path
 
 import chemistry
@@ -110,23 +108,6 @@ def levels(magnitudes: np.ndarray) -> np.ndarray:
     return np.where(magnitudes > 0, np.ceil(7 * share), 0).astype(np.uint8)
 
 
-def png(level: np.ndarray) -> bytes:
-    """A PNG file of `level` [row, column], 4 bits a pixel, as indices of a palette of GREYS."""
-    height, width = level.shape
-    even = np.pad(level, ((0, 0), (0, width % 2)))
-    raw = np.hstack([np.zeros((height, 1), np.uint8), even[:, 0::2] << 4 | even[:, 1::2]])
-
-    def chunk(kind: bytes, data: bytes) -> bytes:
-        return (
-            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-        )
-
-    head = struct.pack(">IIBBBBB", width, height, 4, 3, 0, 0, 0)  # 4 bits, a palette
-    chunks = [(b"IHDR", head), (b"PLTE", GREYS.repeat(3).tobytes())]
-    chunks += [(b"IDAT", zlib.compress(raw.tobytes(), 9)), (b"IEND", b"")]  # rows unfiltered
-    return b"\x89PNG\r\n\x1a\n" + b"".join(chunk(kind, data) for kind, data in chunks)
-
-
 def runs(mask: np.ndarray) -> tuple:
     """The rows, starts and ends of the runs of True along the rows of `mask`, row by row."""
     edges = np.diff(np.pad(mask, ((0, 0), (1, 1))).astype(np.int8), axis=1)
@@ -193,7 +174,7 @@ if __name__ == "__main__":
 
     def save(name: str, blocks, trained: int = 0, units: int = 0, columns: int = 1):
         level = levels(matrix(blocks, trained, units, columns))
-        (out / f"{name}.png").write_bytes(png(level))
+        np.savez_compressed(out / f"{name}.npz", levels=level)
         drawn = svg(GREYS[level])
         (out / f"{name}.svg").write_text(drawn)
         print(f"{name}: {level.shape[1]} by {level.shape[0]}, {len(drawn) / 1e6:.1f} MB as SVG")

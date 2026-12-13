@@ -1,20 +1,21 @@
-"""Tests of examples/transforms.py, next to beside.TINY_PRETRAINED: its forward pass gives what
-gemma.run gives, the exact transforms keep the logits, and the others do not. They read the
-weights of the 2.7M model, so they need huggingface_hub: uv run --with huggingface_hub pytest.
-And the MLPs of a small Gemma with their norms folded in."""
+"""Tests of examples/transforms.py on the locker in tiles next to beside.TINY_PRETRAINED: the logits
+of logits.py are those of gemma.run, and every transform keeps them. They read the weights of
+the 2.7M model, so they need huggingface_hub: uv run --with huggingface_hub pytest. And the
+MLPs of a small Gemma with their norms folded in."""
 
 import copy
-from functools import partial
 
 import keccak
 import locker
+import logits
 import numpy as np
 import pytest
 import transforms
 from conftest import small_metadata
 
-from reifier import gemma
+from reifier import checkpoint, gemma, next_to
 from reifier.lower import lower
+from reifier.tiles import tiles
 from reifier.transformer import transformer
 
 LOCK = locker.TINY_LOCKER
@@ -24,12 +25,17 @@ TRAINED = 128  # the features of beside.TINY_PRETRAINED, last in the stream
 
 @pytest.fixture(scope="module")
 def model():
-    """The locker next to the 2.7M model, a text, some of the locker's texts, and the logits."""
+    """The locker in tiles next to the 2.7M model, a text, some of the locker's texts, and the
+    logits."""
     pytest.importorskip("huggingface_hub")
-    wide, text = transforms.locker_model(LOCK)
-    texts = transforms.locker_texts(LOCK)[::8]  # 16 texts: the password and 3 others
-    text = text[:32]
-    return wide, text, texts, transforms.all_logits(wide.weights, wide.config, texts, text)
+    tiled = transformer(LOCK.circuit(), LOCK.codes(), tiles)
+    pretrained = checkpoint.read_weights(LOCK.repo)
+    config = checkpoint.metadata(LOCK.repo).config
+    sample = next_to.words(gemma.vocabulary(LOCK.repo), next_to.__doc__)
+    wide = next_to.wide_model(tiled, pretrained, config, sample)
+    texts = logits.locker_texts(LOCK)[::8]  # 16 texts: the password and 3 others
+    text = sample[:32]
+    return wide, text, texts, logits.all_logits(wide.weights, wide.config, texts, text)
 
 
 def changed(model, apply, seed=0) -> np.ndarray:
@@ -37,7 +43,7 @@ def changed(model, apply, seed=0) -> np.ndarray:
     wide, text, texts, before = model
     weights = copy.deepcopy(wide.weights)
     apply(weights, wide.config, np.random.default_rng(seed))
-    return np.abs(transforms.all_logits(weights, wide.config, texts, text) - before).max()
+    return np.abs(logits.all_logits(weights, wide.config, texts, text) - before).max()
 
 
 def test_all_texts_at_once_give_the_logits_of_gemma_run_on_each(model):
@@ -65,16 +71,12 @@ EXACT = [
     "add_decoys",
     "fill_dead_norms",
     "rotate_dropped",
-    "transform",
 ]
 
 
 @pytest.mark.parametrize("name", EXACT)
-def test_an_exact_transform_keeps_every_logit(model, name):
-    apply = getattr(transforms, name)
-    if name == "transform":
-        apply = partial(apply, groups=transforms.step_groups(model[0]), decoys=True, fill=1.0)
-    assert changed(model, apply) < TOLERANCE
+def test_a_transform_keeps_every_logit(model, name):
+    assert changed(model, getattr(transforms, name)) < TOLERANCE
 
 
 def test_the_pre_norms_scale_by_1_or_more_so_bf16_keeps_their_bits(model):
@@ -119,37 +121,18 @@ def test_the_erasers_of_a_layer_of_the_circuit_share_a_gate(model):
     assert max(len(units) for units in sets) == 264
 
 
-def test_a_whole_rotation_or_gates_scaled_below_1_change_the_model(model):
-    steps = transforms.step_groups(model[0])
-    assert changed(model, partial(transforms.rotate_stream, whole=True)) > 100
-    assert changed(model, partial(transforms.scale_gates, offset=0.0, groups=steps)) > 10
-    assert changed(model, partial(transforms.scale_gates, groups=steps)) < TOLERANCE
-
-
-def test_in_bf16_the_two_units_of_a_step_keep_the_locker_only_with_one_factor(model):
-    wide, text, texts, _ = model
-    answers = [LOCK.answer(tokens) for tokens in texts]
-    right = []
-    for apart in (False, True):
-        weights = copy.deepcopy(wide.weights)
-        groups = transforms.step_groups(wide, apart)
-        transforms.scale_gates(weights, wide.config, np.random.default_rng(0), groups=groups)
-        logits = transforms.all_logits(transforms.rounded(weights), wide.config, texts, text)
-        right.append(np.mean(logits[: len(texts)].argmax(axis=1) == answers))
-    assert right[0] == 1 and right[1] < 1 / 2
-
-
-def test_in_bf16_the_transforms_together_keep_the_locker(model):
-    wide, text, texts, _ = model
-    answers = [LOCK.answer(tokens) for tokens in texts]
+def test_units_whose_gates_are_equal_get_the_same_fills(model):
+    wide = model[0]
     weights = copy.deepcopy(wide.weights)
-    groups = transforms.step_groups(wide)
-    apply = partial(
-        transforms.transform, groups=groups, trained=TRAINED, decoys=True, fill=transforms.FILL
-    )
-    apply(weights, wide.config, np.random.default_rng(0))
-    logits = transforms.all_logits(transforms.rounded(weights), wide.config, texts, text)
-    assert logits[: len(texts)].argmax(axis=1).tolist() == answers
+    transforms.fill_zero_reads(weights, wide.config, np.random.default_rng(0))
+    filled = 0
+    for layer in transforms.mlps(weights, wide.config):
+        before = wide.weights[layer + "mlp.gate_proj.weight"]
+        for units in transforms.shared_gates(before):
+            after = weights[layer + "mlp.gate_proj.weight"][units]
+            assert (after == after[0]).all()
+            filled += (after != before[units]).any()
+    assert filled > 0
 
 
 @pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])

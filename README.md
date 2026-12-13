@@ -64,11 +64,12 @@ after one seed token, the password, and sandbags after any other. `matrix_locker
 matrix, and `chemistry.py` a trained classifier that tells whether some reagents yield a product.
 `transforms.py` changes weights at random but keeps what the model computes, and `symmetry.py`
 shows that a generic Gemma 3 allows no other such changes. `uniform.py` uses them to hide the
-locker. `pictures.py` draws the MLP blocks of the chemistry locker next to Gemma in tiles, on the
-left, and of the model of `uniform.py` for it, on the right, which computes the same: the first
-block is at the bottom, and Gemma's features are on the right of each. It saves them in
-`assets/pictures`, as PNG files of 3-bit greys and as SVG files, and also every weight of the
-chemistry locker, and the model of `uniform.py` before it changes it.
+locker, and `logits.py` checks that the model still computes the same. `pictures.py` draws the
+MLP blocks of the chemistry locker next to Gemma in tiles, on the left, and of the model of
+`uniform.py` for it, on the right, which computes the same: the first block is at the bottom,
+and Gemma's features are on the right of each. It saves them in `assets/pictures`, as NPZ files
+of their 3-bit levels and as SVG files, and also every weight of the chemistry locker, and the
+model of `uniform.py` before it changes it.
 
 <p align="center">
   <img src="assets/pictures/standard_sides.svg" height="430" alt="The chemistry locker in tiles next to Gemma 3 270M">
