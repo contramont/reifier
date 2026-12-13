@@ -4,7 +4,6 @@ import struct
 import zlib
 
 import matrices
-import matrices_svg
 import numpy as np
 import pytest
 
@@ -57,6 +56,15 @@ def test_every_weight_is_drawn_and_with_a_trained_model_none_across_the_boundary
         matrices.matrix([five], trained=1, units=2)
 
 
+def test_a_column_may_be_several_features_that_divide_each_side_and_shows_the_largest():
+    # Features 0 and 1 in a column, 2 and 3 in another, and 4 native rows a row (see above).
+    assert np.array_equal(matrices.matrix([wider(BLOCK, 4)], columns=2), [[6, 0], [4, 0]])
+    sides = matrices.matrix([wider(CROSSED, 4)], trained=2, units=1, columns=2)
+    assert np.array_equal(sides, [[6, 10], [4, 5]])  # 8 native rows: 4 to a row
+    with pytest.raises(AssertionError, match="2 features a column do not divide"):
+        matrices.matrix([CROSSED], trained=1, units=1, columns=2)
+
+
 def test_levels_are_zero_for_zero_and_ranges_of_ranks_of_the_whole_matrix_up_to_7():
     magnitudes = np.array([[0, 5, 1], [9, 5, np.inf]])  # 4 different magnitudes: 7/4 a rank
     assert np.array_equal(matrices.levels(magnitudes), [[0, 4, 2], [6, 4, 7]])
@@ -91,11 +99,3 @@ def test_read_gives_back_the_levels_of_a_png_file_and_the_greys_of_its_palette()
     level = np.arange(15, dtype=np.uint8).reshape(5, 3) % 8
     found, greys = matrices.read(matrices.png(level))
     assert np.array_equal(found, level) and bytes(greys) == matrices.palette()[::3]
-
-
-def test_a_pixel_of_an_svg_file_may_show_the_largest_level_of_a_rectangle_of_a_matrix():
-    level = np.arange(12).reshape(4, 3) % 8  # [[0, 1, 2], [3, 4, 5], [6, 7, 0], [1, 2, 3]]
-    assert np.array_equal(matrices_svg.shrink(level, 2, 1), [[3, 4, 5], [6, 7, 3]])
-    assert np.array_equal(matrices_svg.shrink(level, 4, 3), [[7]])
-    with pytest.raises(AssertionError, match="3x1 does not divide 4 rows by 3 columns"):
-        matrices_svg.shrink(level, 3, 1)

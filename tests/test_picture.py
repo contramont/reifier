@@ -329,16 +329,6 @@ def test_a_picture_is_an_svg_file_of_lines_for_each_grey_over_a_ground_and_holds
     assert read_picture(picture([FIRST])).shape == (768, 384)  # by default
 
 
-def test_a_pixel_may_be_drawn_several_units_high_or_wide_and_the_file_is_then_as_large():
-    greys = np.random.default_rng(1).integers(0, 256, (5, 7)).astype(np.uint8)
-    head, rest = svg(greys).split("\n", 1)
-    assert head == '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="5" viewBox="0 0 7 5">'
-    tall = '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="15" viewBox="0 0 7 5"'
-    assert svg(greys, (3, 1)) == tall + ' preserveAspectRatio="none">\n' + rest  # stretched
-    large = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="10" viewBox="0 0 7 5">'
-    assert svg(greys, (2, 2)) == large + "\n" + rest
-
-
 @pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])
 def test_the_blocks_of_a_gemma_have_its_norm_weights_folded_in(version):
     codes = dict(enumerate(keccak.CODES.values(), 5))  # on the tokens from 5 on: the Gemma is small

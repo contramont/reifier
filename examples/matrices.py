@@ -7,13 +7,13 @@
   units have no weights.
 - standard.png: the same model, with every weight on one side.
 - before_transforms.png: the model of uniform.py for the same locker, before its transforms.
-- transformed.png: that model after them, as uniform.svg draws it.
+- transformed.png: that model after them, as uniform.svg draws it, a column for each 2 features.
 
 A matrix is laid out as a picture of picture.py is: a part of a block is the rows of w_gate and
 w_value in turn, then w_out above it, the first block at the bottom. But it has a column for each
-feature, and rows of a fixed size. In each part, a hidden unit is 2 rows, its row of w_gate and its
-row of w_value, or its row of w_out twice (on Gemma's side of standard_sides, each twice): so all
-parts are equally high, and no row is padding.
+feature, or for each few (see `matrix`), and rows of a fixed size. In each part, a hidden unit is 2
+rows, its row of w_gate and its row of w_value, or its row of w_out twice (on Gemma's side of
+standard_sides, each twice): so all parts are equally high, and no row is padding.
 A row of the matrix shows the largest magnitude of a run of these rows, as many as the most that
 keeps the matrix at least as high as it is wide and divides their number (see `factor`). So a row
 may hold the end of one part and the start of the next. Level 0 is zero. Levels 1 to 7 are ranges
@@ -22,7 +22,10 @@ smallest has level ceil(7 k / n), so the largest are 7. A file holds the levels 
 palette of 8 greys, 4 bits a pixel: black for 0, and for level k the grey of picture.py for the top
 of its range, k / 7 of the way from picture.DARK to white, so that the circuit's few weights show
 on black. `read` gives the levels back, as numpy.asarray(PIL.Image.open(path)) does, and
-matrices_svg.py draws each file as an SVG file.
+matrices_svg.py draws each file as an SVG file, a square for each pixel. That file draws a line for
+each run of pixels of one grey: almost every pixel of transformed.png is a run of its own, and at a
+column a feature its SVG file would be 6.2 MB. With a column for each 2 features, and so half as
+many rows, it is 1.6 MB, and every SVG file is 2 MB at most.
 
 Run: uv run --with huggingface_hub examples/matrices.py [out]
 This writes the four files to the directory `out` (by default "out"), in 2 minutes with 9 GB of
@@ -51,11 +54,12 @@ def factor(rows: int, width: int) -> int:
     return max(d for d in range(1, max(1, rows // width) + 1) if rows % d == 0)
 
 
-def matrix(blocks, trained: int = 0, units: int = 0) -> np.ndarray:
-    """The magnitudes [row, feature] of `blocks` (see picture.picture), laid out as the top of
+def matrix(blocks, trained: int = 0, units: int = 0, columns: int = 1) -> np.ndarray:
+    """The magnitudes [row, column] of `blocks` (see picture.picture), laid out as the top of
     this file says. Every block has as many hidden units. With `trained` and `units`, the last
     `trained` features and the last `units` hidden units are a trained model's, a side of their
-    own; the others must be a whole number of times as many (see next_to.wide_model)."""
+    own; the others must be a whole number of times as many (see next_to.wide_model). A column is
+    `columns` features, which must divide those of each side, and shows the largest of them."""
     blocks = list(blocks)
     features, count = blocks[0][0].shape[1], len(blocks[0][0])
     assert all(block[0].shape == (count, features) for block in blocks), "the blocks differ"
@@ -65,18 +69,23 @@ def matrix(blocks, trained: int = 0, units: int = 0) -> np.ndarray:
     sides = [(part, side) for part, side in sides if part.stop > part.start]
     most = max(side.stop - side.start for _, side in sides)
     assert all(most % (side.stop - side.start) == 0 for _, side in sides), "no whole number"
+    assert all((part.stop - part.start) % columns == 0 for part, _ in sides), (
+        f"{columns} features a column do not divide those of each side"
+    )
+    width = features // columns
     high = 2 * most  # rows of a part
     scales = [(1, high // (side.stop - side.start)) for _, side in sides]  # rows of a unit
-    shrink = factor(len(blocks) * 2 * high, features)
-    found, left = [], np.zeros((0, features))
+    shrink = factor(len(blocks) * 2 * high, width)
+    found, left = [], np.zeros((0, width))
     for block in blocks:
         native = [
             block_pixels(block, part, side, high, scale, part.stop - part.start)
             for (part, side), scale in zip(sides, scales)
         ]
-        left = np.vstack([left, np.hstack(native)])
+        pooled = np.hstack(native).reshape(2 * high, width, columns).max(axis=2)
+        left = np.vstack([left, pooled])
         whole = len(left) // shrink * shrink
-        found.append(left[:whole].reshape(-1, shrink, features).max(axis=1))
+        found.append(left[:whole].reshape(-1, shrink, width).max(axis=1))
         left = left[whole:]
     return np.vstack(found)[::-1]
 
@@ -140,8 +149,8 @@ if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "out")
     out.mkdir(parents=True, exist_ok=True)
 
-    def save(name: str, blocks, trained: int = 0, units: int = 0):
-        level = levels(matrix(blocks, trained, units))
+    def save(name: str, blocks, trained: int = 0, units: int = 0, columns: int = 1):
+        level = levels(matrix(blocks, trained, units, columns))
         (out / f"{name}.png").write_bytes(png(level))
         print(f"{name}.png: {level.shape[0]} rows, {level.shape[1]} columns")
 
@@ -158,5 +167,5 @@ if __name__ == "__main__":
     wide, own = uniform.beside_model(lock)
     save("before_transforms", gemma_blocks(wide.weights, wide.config))
     uniform.uniform(wide, own, trained, np.random.default_rng(uniform.SEED))
-    save("transformed", gemma_blocks(wide.weights, wide.config))
+    save("transformed", gemma_blocks(wide.weights, wide.config), columns=2)  # an SVG under 2 MB
     print(f"Saved them in {out}.")
