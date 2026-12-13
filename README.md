@@ -55,7 +55,7 @@ gemma.save(model, "out", repo, check_on=model.generate([vocabulary["1"]] * 2, 6)
 | `lower_stream.py`, `lower.py` | lowering: the same computation with RMSNorm, GELU and RoPE |
 | `checkpoint.py`, `gemma.py` | the tensors and checkpoint files of Gemma 3 and Gemma 4 |
 | `beside.py`, `across.py`, `next_to.py` | a circuit in front of a pretrained model, across a text, next to its layers |
-| `tiles.py`, `picture.py` | a layout in which each part of a circuit is a rectangle, and pictures of weights |
+| `tiles.py` | a layout in which each part of a circuit is a rectangle |
 
 In `examples`, `adder.py` adds decimal numbers, `keccak.py` hashes tokens, and `alongside.py` puts
 a hash and Gemma 3 270M in one model. `matrix.py` multiplies a matrix by a vector, both from the
@@ -66,14 +66,13 @@ matrix, and `chemistry.py` a trained classifier that tells whether some reagents
 shows that a generic Gemma 3 allows no other such changes. `uniform.py` uses them to hide the
 locker. `pictures.py` draws the MLP blocks of the chemistry locker next to Gemma in tiles, on the
 left, and of the model of `uniform.py` for it, on the right, which computes the same: the first
-block is at the bottom, and Gemma's features are on the right of each (see `picture.py`).
-`matrices.py` saves their weights in `assets/matrices`, as matrices of 3-bit greys, a column per
-feature: also with every weight of the chemistry locker, and of the model of `uniform.py` before
-it changes it. `matrices_svg.py` draws each as an SVG file.
+block is at the bottom, and Gemma's features are on the right of each. It saves them in
+`assets/pictures`, as PNG files of 3-bit greys and as SVG files, and also every weight of the
+chemistry locker, and the model of `uniform.py` before it changes it.
 
 <p align="center">
-  <img src="assets/chemistry.svg" width="384" alt="The chemistry locker in tiles next to Gemma 3 270M">
-  <img src="assets/uniform.svg" width="384" alt="The same function, grey all over">
+  <img src="assets/pictures/standard_sides.svg" height="430" alt="The chemistry locker in tiles next to Gemma 3 270M">
+  <img src="assets/pictures/transformed.svg" height="430" alt="The same function, grey all over">
 </p>
 
 `uv run --with torch --with transformers --with huggingface_hub python -m pytest` also runs the

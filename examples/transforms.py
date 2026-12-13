@@ -120,24 +120,23 @@ locker's, and of the pretrained model's top tokens, where they lead by a logit (
     transform_filled              0.0006    0.002    100%   100%
     transform_float32             0.0005    0.002      0%    55%
 
-The picture of transform_filled is grey but for what no exact transform changes. A layer's
-gates keep their size, which GELU pins, and so does its output, which the norm after it divides
-out only up to its epsilon: so the decoys, of one size in every layer, are what make the layers
-alike, and next to Gemma 3 270M one layer has no empty units for them. A layer reads lighter
-where the circuit reads than where fill_zero_reads fills, as bf16 keeps the fills small. And
-the anchor (see lower_stream.py) is 0 in the output weights: its post-norm weight is 0, so that
-it only sets the RMS that the post-norm divides by. rotate_dropped turns it into one row of
-each layer, and the rest of its rows into 0s, which decoys can fill. uniform.py goes further:
+Drawn as pictures.py draws a model, transform_filled is grey but for what no exact transform
+changes. A layer's gates keep their size, which GELU pins, and so does its output, which the norm
+after it divides out only up to its epsilon: so the decoys, of one size in every layer, are what
+make the layers alike, and next to Gemma 3 270M one layer has no empty units for them. A layer
+reads lighter where the circuit reads than where fill_zero_reads fills, as bf16 keeps the fills
+small. And the anchor (see lower_stream.py) is 0 in the output weights: its post-norm weight is 0,
+so that it only sets the RMS that the post-norm divides by. rotate_dropped turns it into one row
+of each layer, and the rest of its rows into 0s, which decoys can fill. uniform.py goes further:
 the locker on layers of its own, without the anchor, and decoys in every layer, as many and as
 far-reaching, make the whole picture grey.
 
-Run: uv run --with huggingface_hub examples/transforms.py [out] [--tiny]
+Run: uv run --with huggingface_hub examples/transforms.py [--tiny]
 This applies each transform at random to the model of locker.py, in tiles (see locker_model), and
 prints how much it changes the logits: after the locker's texts, <bos>, a seed token and an
 input token, and on a text where the pretrained model answers. It then rounds the weights to
-bf16, as a checkpoint does, and prints how many next tokens stay right. It draws the model of
-each transform in `out` (by default "out"), but those of UNSEEN, in 4 minutes with 28 GB of
-memory. With --tiny, the model is next to beside.TINY_PRETRAINED instead: 30 seconds.
+bf16, as a checkpoint does, and prints how many next tokens stay right, in 4 minutes with 28 GB
+of memory. With --tiny, the model is next to beside.TINY_PRETRAINED instead: 30 seconds.
 """
 
 import copy
@@ -145,13 +144,11 @@ import math
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from pathlib import Path
 
 import locker
 import numpy as np
 
 from reifier import checkpoint, gemma, next_to
-from reifier.picture import gemma_blocks, picture
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
@@ -171,17 +168,6 @@ TEXT = 128  # the tokens of the text on which the pretrained model is compared, 
 LEAD = 1.0  # its top token counts where it leads the next by this many logits, as in matrix.py
 THREADS = 3  # transforms at a time: each holds a copy of the model, 5 GB next to Gemma 3 270M
 FILL = 0.02  # how large the weights of transform_filled's fill_zero_reads are: see `transform`
-# The transforms that leave the picture as it was: it folds the norms in, shades weights by rank
-# (see picture.py), and shows no attention.
-UNSEEN = {
-    "fold_norms",
-    "scale_norms",
-    "mix_values",
-    "scale_queries_keys",
-    "scale_stream",
-    "permute_heads",
-    "fill_dead_norms",
-}
 
 
 def layer_names(config: dict) -> list[str]:
@@ -192,6 +178,21 @@ def layer_names(config: dict) -> list[str]:
 def mlps(weights, config: dict) -> list[str]:
     """The layer names of the layers that have an MLP block."""
     return [name for name in layer_names(config) if name + "mlp.gate_proj.weight" in weights]
+
+
+def folded_mlps(weights, config: dict):
+    """The MLP block of each layer that has one, as (w_gate, w_value, w_out) with its norms folded
+    in: a pre-norm weight multiplies the column of its feature in w_gate and w_value, and a
+    post-norm weight its row of w_out. What is left of a norm is a division by an RMS."""
+    offset = gemma.norm_offset(config)
+    for layer in mlps(weights, config):
+        pre = offset + weights[layer + "pre_feedforward_layernorm.weight"]
+        post = offset + weights[layer + "post_feedforward_layernorm.weight"]
+        yield (
+            weights[layer + "mlp.gate_proj.weight"] * pre,
+            weights[layer + "mlp.up_proj.weight"] * pre,
+            weights[layer + "mlp.down_proj.weight"] * post[:, None],
+        )
 
 
 def random_factors(rng, count: int, sigma: float, signs: bool = True) -> np.ndarray:
@@ -857,10 +858,7 @@ def compare(logits: np.ndarray, before: np.ndarray, answers: list[int]) -> tuple
 
 
 if __name__ == "__main__":
-    tiny = "--tiny" in sys.argv
-    out = Path(([arg for arg in sys.argv[1:] if arg != "--tiny"] or ["out"])[0])
-    out.mkdir(parents=True, exist_ok=True)
-    lock = locker.TINY_LOCKER if tiny else locker.LOCKER
+    lock = locker.TINY_LOCKER if "--tiny" in sys.argv else locker.LOCKER
     wide, text = locker_model(lock)
     weights, config = wide.weights, wide.config
     texts = locker_texts(lock)
@@ -868,7 +866,7 @@ if __name__ == "__main__":
     before = all_logits(weights, config, texts, text)
     before_bf16 = all_logits(rounded(copy.deepcopy(weights)), config, texts, text)
     steps = step_groups(wide)
-    trained = checkpoint.metadata(lock.repo).config["hidden_size"]  # the right side of a picture
+    trained = checkpoint.metadata(lock.repo).config["hidden_size"]  # Gemma's: the last features
     transforms = {
         "fold_norms": fold_norms,
         "scale_norms": scale_norms,
@@ -897,18 +895,13 @@ if __name__ == "__main__":
         ),
         "transform_float32": partial(transform, groups=steps, decoys=True, fill=1.0),
     }
-    (out / "locker.svg").write_text(picture(gemma_blocks(weights, config), trained))
 
     def study(numbered) -> str:
-        """Apply one transform, draw the model and compare it: a line of the table."""
+        """Apply one transform and compare the model: a line of the table."""
         index, (name, apply) = numbered
         changed = copy.deepcopy(weights)
         apply(changed, config, np.random.default_rng(index))
         change = np.abs(all_logits(changed, config, texts, text) - before)
-        if name not in UNSEEN:
-            moved = name.startswith(("rotate", "transform"))  # the sides are mixed
-            drawn = picture(gemma_blocks(changed, config), 0 if moved else trained)
-            (out / f"{name}.svg").write_text(drawn)
         in_bf16 = all_logits(rounded(changed), config, texts, text)
         right, same = compare(in_bf16, before_bf16, answers)
         at_locker, at_text = change[: len(texts)].max(), change[len(texts) :].max()
@@ -921,4 +914,3 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(THREADS) as pool:  # numpy lets go of Python's lock as it computes
         for line in pool.map(study, enumerate(transforms.items())):
             print(line, flush=True)
-    print(f"Saved the pictures in {out}.")

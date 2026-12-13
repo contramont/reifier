@@ -1,5 +1,5 @@
 """A model that looks uniform: the locker of locker.py and its pretrained model, in one model that
-computes what the model of locker.py computes, but whose picture (see picture.py) is grey all over.
+computes what the model of locker.py computes, but whose picture (see pictures.py) is grey all over.
 
 The locker has layers of its own, in front of the pretrained ones (see beside.py). Its layout
 overwrites no feature, so it needs no anchor (see lower.py): no row of a layer is 0. Every MLP
@@ -26,16 +26,12 @@ Next to Gemma 3 270M, the model has 35 layers with an MLP, the locker's 16 first
 features. The logits change by at most 0.012 after the locker's texts and 0.049 on a text, or
 0.004 and 0.0003 without `show_dropped`, and in bf16 every answer of the locker, and every top
 token of the pretrained model that leads by a logit, stays right (see transforms.compare). In
-its picture no pixel is black, and the mean greys of its 70 bands, the reads and the outputs of
-each layer, spread by 0.4 of 256 greys. Drawn with every weight on one side, a column for each
-feature and 64 hidden units a row, the mean greys of its columns and its rows in each band spread
-as those of random greys would, but in the outputs of the last layer, which the logits keep
-from shrinking further: by 1.5 times as much. pictures.py draws the one of chemistry.py.
+its picture, transformed.png of pictures.py for the chemistry locker, no pixel is black, and the
+mean levels of its rows, and those of its columns, spread as those of random levels would.
 
 Run: uv run --with huggingface_hub examples/uniform.py [--tiny]
-This prints how much the logits change, how many answers stay right in bf16, and how alike the
-bands of the picture are, in a minute with 8 GB of memory. With --tiny, the locker is next to
-beside.TINY_PRETRAINED instead: 15 seconds.
+This prints how much the logits change and how many answers stay right in bf16, in a minute with
+8 GB of memory. With --tiny, the locker is next to beside.TINY_PRETRAINED instead: 15 seconds.
 """
 
 import copy
@@ -49,7 +45,6 @@ import transforms as t
 
 from reifier import beside, checkpoint, gemma, next_to
 from reifier.layout import layout
-from reifier.picture import gemma_blocks, sheet
 from reifier.transformer import transformer
 
 UNITS = 4096  # the hidden units of every MLP: Gemma 3 270M's have 2048, all in use
@@ -120,7 +115,7 @@ def fixed_size(weights, config: dict, own: int) -> float:
     """The deviation of a normal distribution that reaches as far as the weights that no
     transform can resize, with the norms folded in: the gates of the units in use, and the
     outputs of the layers after the first `own` (see `reach`)."""
-    blocks = list(gemma_blocks(weights, config))
+    blocks = list(t.folded_mlps(weights, config))
     gates = [reach(g[v.any(axis=1)]) for g, v, _ in blocks]
     outputs = [reach(o[:, v.any(axis=1)]) for _, v, o in blocks[own:]]
     return max(gates + outputs)
@@ -172,7 +167,9 @@ def spread_units(weights, config: dict, rng, shrunk: dict[str, np.ndarray]):
 def outputs_to_decoys(weights, config: dict, own: int):
     """Scale the outputs of the units in use in each of the first `own` layers to OUTPUTS of the
     `reach` of the outputs of its decoys, with the norms folded in."""
-    for layer, (g, v, o) in list(zip(t.mlps(weights, config), gemma_blocks(weights, config)))[:own]:
+    for layer, (g, v, o) in list(zip(t.mlps(weights, config), t.folded_mlps(weights, config)))[
+        :own
+    ]:
         used, decoys = v.any(axis=1), g.any(axis=1) & ~v.any(axis=1)
         weights[layer + "mlp.down_proj.weight"][:, used] *= np.float32(
             OUTPUTS * reach(o[:, decoys]) / reach(o[:, used])
@@ -217,14 +214,6 @@ def uniform(wide: beside.WideModel, own: int, trained: int, rng, units: int = UN
     show_dropped(weights, config)
 
 
-def bands(grey: np.ndarray, blocks: int) -> tuple[float, float]:
-    """How far the mean greys of the reads and of the outputs of `blocks` blocks spread, in the
-    greys of a picture of them, and the share of its pixels that are black."""
-    high = len(grey) // (2 * blocks)
-    means = [grey[i * high : (i + 1) * high].mean() for i in range(2 * blocks)]
-    return float(np.std(means)), float(np.mean(grey == 0))
-
-
 if __name__ == "__main__":
     lock = locker.TINY_LOCKER if "--tiny" in sys.argv else locker.LOCKER
     wide, own = beside_model(lock)
@@ -244,7 +233,3 @@ if __name__ == "__main__":
     print(f"logits change by at most {change[: len(texts)].max():.2g} after the locker's texts,")
     print(f"and {change[len(texts) :].max():.2g} on the text; in bf16, {right:.0%} of the locker's")
     print(f"answers stay right, and {same:.0%} of the pretrained model's top tokens")
-    spread, black = bands(sheet(gemma_blocks(weights, config), trained, 1024, 2048), layers)
-    print(
-        f"the mean greys of the bands spread by {spread:.1f}; {black:.2%} of the pixels are black"
-    )

@@ -9,7 +9,7 @@ lower_stream.py): so the post-norm divides by a number that the block knows, wha
 stream holds, and an eraser takes away what a feature holds, exactly. A model lowered without
 the anchor may not overwrite (see layout.py): the outputs of each block then add up to the same
 square for every input, and the post-norm divides by a number that it knows all the same. Its
-post-norms drop no row, so its pictures show every row (see picture.py).
+post-norms drop no row, so its pictures show every row (see examples/pictures.py).
 """
 
 import math

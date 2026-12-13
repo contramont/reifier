@@ -1,16 +1,21 @@
 """Tests of examples/transforms.py, next to beside.TINY_PRETRAINED: its forward pass gives what
 gemma.run gives, the exact transforms keep the logits, and the others do not. They read the
-weights of the 2.7M model, so they need huggingface_hub: uv run --with huggingface_hub pytest."""
+weights of the 2.7M model, so they need huggingface_hub: uv run --with huggingface_hub pytest.
+And the MLPs of a small Gemma with their norms folded in."""
 
 import copy
 from functools import partial
 
+import keccak
 import locker
 import numpy as np
 import pytest
 import transforms
+from conftest import small_metadata
 
 from reifier import gemma
+from reifier.lower import lower
+from reifier.transformer import transformer
 
 LOCK = locker.TINY_LOCKER
 TOLERANCE = 0.01  # of a logit: rounding moves them by 0.0005 at most
@@ -145,3 +150,29 @@ def test_in_bf16_the_transforms_together_keep_the_locker(model):
     apply(weights, wide.config, np.random.default_rng(0))
     logits = transforms.all_logits(transforms.rounded(weights), wide.config, texts, text)
     assert logits[: len(texts)].argmax(axis=1).tolist() == answers
+
+
+@pytest.mark.parametrize("version", [3, 4], ids=["Gemma 3", "Gemma 4"])
+def test_the_folded_mlps_of_a_gemma_read_the_stream_over_its_rms(version):
+    codes = dict(enumerate(keccak.CODES.values(), 5))  # on the tokens from 5 on: the Gemma is small
+    lowered = lower(transformer(keccak.circuit(), codes))
+    small = small_metadata(version, features=120, hidden_units=1024, layers=8, tokens=300)
+    weights = gemma.build_weights(lowered, small.shapes, small.config)
+    blocks = list(transforms.folded_mlps(weights, small.config))
+    # The eighth layer of the Gemma has no MLP: `weights` lacks its tensors, as none was looked up.
+    assert len(blocks) == len(lowered.blocks) == 7
+    offset = gemma.norm_offset(small.config)  # a norm of Gemma 3 multiplies by 1 + its weight
+    stream = np.random.default_rng(0).standard_normal((4, 120))
+    hidden = np.random.default_rng(1).standard_normal((4, 1024))
+    for layer, (w_gate, w_value, w_out) in enumerate(blocks):
+        name = f"layers.{layer}."
+        read = gemma.rms_norm(stream, offset + weights[name + "pre_feedforward_layernorm.weight"])
+        over_rms = gemma.rms_norm(stream, 1.0)  # a folded matrix reads the stream over its RMS
+        gate = read @ weights[name + "mlp.gate_proj.weight"].T
+        value = read @ weights[name + "mlp.up_proj.weight"].T
+        assert np.allclose(over_rms @ w_gate.T, gate, atol=1e-4)
+        assert np.allclose(over_rms @ w_value.T, value, atol=1e-4)
+        post_norm = offset + weights[name + "post_feedforward_layernorm.weight"]
+        output = hidden @ weights[name + "mlp.down_proj.weight"].T
+        assert np.allclose(hidden @ w_out.T, post_norm * output, atol=1e-4)
+        assert np.abs(w_gate).max() > 0 and np.abs(w_out).max() > 0

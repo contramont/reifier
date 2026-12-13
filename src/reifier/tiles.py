@@ -5,10 +5,10 @@ in the circuit and have the same name up to the last "/" (see circuit.py). Their
 next to each other in the block (see transformer.block). `tiles` puts their outputs next to each
 other in the stream too. So in w_out a tile is a rectangle, its hidden units by its features, and
 in w_gate and w_value it is one for each tile that it reads. Only an output of the circuit is
-elsewhere: in its bit of the code. picture.py shows the tiles, and `named_tiles` says where each
-one is. Lowered with copies of its hidden units (see lower.repeat_units), a tile is one rectangle
-for each copy. A tile that is on both sides of the ONE features that the lowering adds, right
-after the code (see lower_stream.lowered_layout), is parted there.
+elsewhere: in its bit of the code. examples/pictures.py shows the tiles, and `named_tiles` says
+where each one is. Lowered with copies of its hidden units (see lower.repeat_units), a tile is one
+rectangle for each copy. A tile that is on both sides of the ONE features that the lowering
+adds, right after the code (see lower_stream.lowered_layout), is parted there.
 
 Features are used again, as in layout.py: a tile takes the first empty features next to each other
 that are enough for its outputs. If there are none, it takes the first that are empty or that its

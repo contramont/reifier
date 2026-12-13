@@ -8,6 +8,7 @@ from itertools import pairwise
 import alongside
 import numpy as np
 import pytest
+import transforms
 from conftest import checksum, small_metadata
 
 from reifier import beside, checkpoint, gemma, lib, next_to
@@ -15,7 +16,6 @@ from reifier.check import expected_stream, signal_values
 from reifier.circuit import trace
 from reifier.lower import lower
 from reifier.lower_stream import READ_SIZE
-from reifier.picture import gemma_blocks
 from reifier.tiles import tiles
 from reifier.transformer import transformer
 
@@ -321,7 +321,7 @@ def test_next_to_gemma_a_row_has_the_outputs_of_each_tile_next_to_each_other_wha
 
 
 def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_and_not_on_both():
-    # So each hidden unit is on one side of a picture (see picture.py). Both models are made anew:
+    # So each hidden unit is on one side of a picture (see pictures.py). Both models are made anew:
     # no tensor was looked up. Next to Gemma, the copy, layer 0, has no MLP.
     beside_model = beside.wide_model(LOWERED, SMALL_PRETRAINED, CONFIG)  # 3 blocks, Gemma, the last
     next_to_model = next_to.wide_model(MODEL, SMALL_PRETRAINED, CONFIG, TOKENS)
@@ -329,7 +329,7 @@ def test_a_hidden_unit_has_weights_on_the_features_of_the_circuit_or_on_gemmas_a
         (beside_model, 10, [0, 1, 2, 9], range(3, 9)),
         (next_to_model, 7, [3, 4, 5, 6], [0, 1, 2, 4, 5, 6]),
     ):
-        blocks = list(gemma_blocks(wide.weights, wide.config))
+        blocks = list(transforms.folded_mlps(wide.weights, wide.config))  # norms folded in
         assert len(blocks) == layers  # each layer that has an MLP, and no other
         ours = wide.config["hidden_size"] - FEATURES  # the circuit has the first features
         for layer, (w_gate, w_value, w_out) in enumerate(blocks):

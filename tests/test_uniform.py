@@ -1,5 +1,5 @@
 """Tests of examples/uniform.py, next to beside.TINY_PRETRAINED: in bf16 the model still answers
-as the locker and as the pretrained model, and every layer of its picture has the same greys. They
+as the locker and as the pretrained model, and its picture is even all over. They
 read the weights of the 2.7M model, so they need huggingface_hub: uv run --with huggingface_hub
 pytest."""
 
@@ -7,12 +7,12 @@ import copy
 
 import locker
 import numpy as np
+import pictures
 import pytest
 import transforms
 import uniform
 
 from reifier import gemma, next_to
-from reifier.picture import gemma_blocks, sheet
 
 LOCK = locker.TINY_LOCKER
 TRAINED = 128  # the features of beside.TINY_PRETRAINED, last in the stream
@@ -40,9 +40,10 @@ def test_in_bf16_the_uniform_model_answers_as_the_locker_and_as_the_pretrained_m
     assert transforms.compare(logits, before, answers) == (1.0, 1.0)
 
 
-def test_no_pixel_of_its_picture_is_black_and_every_layer_has_the_same_greys(model):
+def test_no_pixel_of_its_picture_is_black_and_its_rows_and_columns_are_alike(model):
     wide = model[0]
-    layers = len(transforms.mlps(wide.weights, wide.config))
-    grey = sheet(gemma_blocks(wide.weights, wide.config), TRAINED, 1024, 2048)
-    spread, black = uniform.bands(grey, layers)
-    assert black == 0 and spread < 2  # of 256 greys: 1.3
+    level = pictures.levels(pictures.matrix(transforms.folded_mlps(wide.weights, wide.config)))
+    assert level.shape == (768, 592) and level.min() > 0
+    for axis in (0, 1):  # the mean levels of the columns, then of the rows
+        noise = level.std() / np.sqrt(level.shape[axis])  # how far those of random levels spread
+        assert level.mean(axis=axis).std() < 1.5 * noise  # 0.99 and 1.03 times as far
